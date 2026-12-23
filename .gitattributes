@@ -1,6 +1,6 @@
 * text=auto eol=lf
 vendor/** linguist-vendored
-assets/decrypt-worker.js linguist-vendored
+assets/decrypt-worker.txt linguist-vendored
 *.ts linguist-language=TypeScript
 *.js linguist-language=JavaScript
 *.ts text eol=lf

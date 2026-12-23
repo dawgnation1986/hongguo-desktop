@@ -310,7 +310,7 @@ app.whenReady().then(async () => {
   try {
     store = new Store(DATA_DIR);
     api = new HongguoAPI({ dataDir: DATA_DIR });
-    const workerPath = path.join(__dirname, '..', '..', 'assets', 'decrypt-worker.js');
+    const workerPath = path.join(__dirname, '..', '..', 'assets', 'decrypt-worker.txt');
     appSdk.init(DATA_DIR);
     streamServer = new StreamServer({ workerPath, log });
     await streamServer.start();

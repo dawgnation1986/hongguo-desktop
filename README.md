@@ -197,7 +197,7 @@ vendor/hg/        移植自 sunnysky123/hongguo-web 的 App 播放 SDK
   util/           配置、HTTP、加密、JSON、日志、季信息工具
 
 assets/
-  decrypt-worker.js  从官网前端原样提取的解密 Worker（337 KB，未修改）
+  decrypt-worker.txt 从官网前端原样提取的解密 Worker（337 KB，未修改；以 .txt 存放避免影响 GitHub 语言统计）
   icon.png / icon-256.png / icon.ico
 
 vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin，不打入 asar）
