@@ -10,7 +10,7 @@
 > 非官方客户端，仅供个人学习研究使用；接口与内容版权归原平台所有。
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 
-## 功能（v1.7.1）
+## 功能（v1.8.0）
 
 - **TypeScript 源码与 Node.js 构建**：主进程与渲染层源码均为 `src/**/*.ts`，通过 `tsc` 编译到 `build/`，Electron 入口为 `build/main/main.js`；`npm run build` 由 `tsc` 编译并内联复制静态渲染文件，GitHub 语言统计以 TypeScript 为主（`vendor/hg` 与解密 Worker 标记为 vendored）
 - **抖音式沉浸刷剧（启动默认页）**：
@@ -104,7 +104,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.7.1-win-x64.zip`
+1. 解压 `dist/HongGuoDesktop-1.8.0-win-x64.zip`
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -163,7 +163,7 @@ npm install                 # 运行依赖 heic-convert；devDependencies：type
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.7.1-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.8.0-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -231,6 +231,17 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.8.0（2026-12-23）
+
+- PC 端点赞与抖音式互动：沉浸刷剧右侧操作栏拆分为「点赞（心形）/ 收藏（星标）/ 评论」，点赞与收藏带激活态与动效；双击刷剧画面点赞并显示爱心动效；详情页新增点赞按钮；片单页新增「本机点赞」标签；本机点赞写入 `data/likes.json` 并进入个性化推荐
+- 作者关注：创作者主页「关注 / 已关注」按钮接入本机关注存储 `data/follows.json`，我的主页新增「我的关注」列表，可进入主页或取消关注；关注作者的作品会参与推荐加权
+- 个性化推荐：主进程读取本机收藏、点赞、关注与观看记录（`series_tags`）提取题材/标题特征，对 App 推荐流候选打分，首页新增「根据你的收藏与观看推荐」区块，结果内存缓存 5 分钟并在互动变化后失效
+- 账号同步增强：新增 `account:snapshot` 并发拉取官网账号收藏、喜欢与观看历史并写入 `data/account-cache.json`，启动/登录自动同步，5 分钟内复用快照，官网临时不可用时回退上次缓存；首页继续观看与片单续播会合并账号最新进度（跨设备续播）。官网只提供只读账号接口，PC 端本机点赞/关注/进度不会写回红果 App 账号
+- 弹幕与评论增强：弹幕同时合并官网与 App 分页弹幕（按 30 秒窗口分窗、去重、最多 900 条），保留颜色；设置页新增弹幕字号、密度、透明度；播放器评论侧栏支持「整剧评论 / 本集评论」切换并携带 `item_id`
+- 加载与取流优化：App 分集成功结果增加 10 分钟内存/磁盘新鲜缓存，二次进入直接命中（约 0-2ms），「重新获取完整分集」强制绕过缓存；播放当前集时后台预解密下一集与下下集，刷剧流继续预取下一部短剧首集
+- 播放器交互修复：非全屏「全集播放」默认展开选集抽屉，全屏直达不自动展开；修复自动连播后侧栏 `scrollIntoView` 连带滚动播放器导致的画面偏移/黑边；退出播放器时同步退出全屏；播放器与刷剧页统一支持 ↑/↓（或滚轮）切换上/下一集、←/→ 快退/快进 5 秒（刷剧页滚轮仍切视频）
+- 登录验证码：修复隐藏登录页手机号 React 受控输入未触发更新的问题，重写验证码发送等待与错误捕获，明确展示官网返回的失败原因；扫码登录路径不变
 
 ### v1.7.1（2026-12-23）
 
@@ -331,7 +342,7 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - 账号收藏 / 喜欢 / 观看历史为只读同步：官网账号写入、批量管理、取消收藏 / 删除历史与账号进度上报尚未接入，客户端内收藏与观看记录仍保存在本机
 - 登录弹窗的验证码 / 二维码由隐藏同源会话驱动，仍依赖官网登录组件；遇到官网额外弹滑块校验时可能需要在官网会话内完成，自绘弹窗暂未内置滑块交互
 - 打包后的 Linux 同构产物验证通过；Windows zip 使用 Electron 45.8.2 win32-x64 生成，Linux 环境无法直接运行 exe，Windows 真机启动未实测
-- App「关注」需要官方 App 登录态，创作者主页的「关注」按钮当前给出提示；演员榜（剧星榜 / 星光榜）未在参考项目中找到接口，未移植
+- App「关注」官方写接口需要官方 App 登录态，官网仅提供只读账号接口；v1.8.0 的创作者关注、本机点赞/收藏与观看进度保存在本机，不等同于同步写回红果 App 账号；演员榜（剧星榜 / 星光榜）未在参考项目中找到接口，未移植
 - App SDK 依赖上游接口与设备注册流程，上游改版后可能需要同步更新 `vendor/hg`
 - 纯 JS SM3 为兼容 Electron BoringSSL 的回退实现，已用系统 OpenSSL 的 SM3 校验多组输入一致
 - 官网老剧的 `legacy_play_info` 与官网新版 MSE 路径均未删除，用于 App 链路失败时兜底

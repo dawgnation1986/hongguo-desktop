@@ -16,6 +16,9 @@ const DEFAULT_SETTINGS = {
   volume: 0.8,
   theme: 'dark',
   ffmpegPath: '',
+  danmakuSize: 'md',
+  danmakuOpacity: 0.92,
+  danmakuDensity: 'normal',
 };
 
 function todayKey(d = new Date()) {
@@ -47,6 +50,9 @@ class Store {
     this.profileFile = path.join(dataDir, 'profile.json');
     this.favoritesFile = path.join(dataDir, 'favorites.json');
     this.statsFile = path.join(dataDir, 'stats.json');
+    this.likesFile = path.join(dataDir, 'likes.json');
+    this.followsFile = path.join(dataDir, 'follows.json');
+    this.accountCacheFile = path.join(dataDir, 'account-cache.json');
     this.settings = { ...DEFAULT_SETTINGS, ...(readJson(this.settingsFile, {}) || {}) };
     let h = readJson(this.historyFile, []);
     this.history = Array.isArray(h) ? h : [];
@@ -56,6 +62,11 @@ class Store {
     this.profile = profile && typeof profile === 'object' && (profile.nickname || profile.userId) ? profile : null;
     const favs = readJson(this.favoritesFile, []);
     this.favorites = Array.isArray(favs) ? favs.filter((f) => f && f.series_id) : [];
+    const likes = readJson(this.likesFile, []);
+    this.likes = Array.isArray(likes) ? likes.filter((x) => x && x.series_id) : [];
+    const follows = readJson(this.followsFile, []);
+    this.follows = Array.isArray(follows) ? follows.filter((x) => x && x.user_id) : [];
+    this.accountCache = readJson(this.accountCacheFile, null);
     const st = readJson(this.statsFile, null);
     this.stats = st && typeof st === 'object' && st.days && typeof st.days === 'object'
       ? { days: st.days, total: Number(st.total) || 0 }
@@ -105,6 +116,7 @@ class Store {
       progress: Number(entry.progress) || 0,
       duration: Number(entry.duration) || 0,
       definition: entry.definition || (prev && prev.definition) || this.settings.definition,
+      series_tags: Array.isArray(entry.series_tags) ? entry.series_tags.slice(0, 8) : (entry.series_tags ? prev && prev.series_tags || [] : (prev && prev.series_tags) || []),
       updated_at: now,
     };
     this.history = this.history.filter((h) => h.series_id !== merged.series_id);
@@ -154,6 +166,83 @@ class Store {
     this.favorites = this.favorites.filter((f) => f.series_id !== String(seriesId));
     writeJson(this.favoritesFile, this.favorites);
     return this.getFavorites();
+  }
+
+
+  getLikes() {
+    return [...this.likes].sort((a, b) => (b.liked_at || 0) - (a.liked_at || 0));
+  }
+
+  setLike(entry, liked = true) {
+    if (!entry || !entry.series_id) return this.getLikes();
+    const sid = String(entry.series_id);
+    const prev = this.likes.find((f) => f.series_id === sid) || {};
+    if (!liked) {
+      this.likes = this.likes.filter((f) => f.series_id !== sid);
+      writeJson(this.likesFile, this.likes);
+      return this.getLikes();
+    }
+    const was = !!(entry.liked);
+    const merged = {
+      series_id: sid,
+      series_name: entry.series_name || prev.series_name || '',
+      series_cover: entry.series_cover || prev.series_cover || '',
+      intro: entry.intro || prev.intro || '',
+      episode_cnt: Number(entry.episode_cnt || prev.episode_cnt || 0),
+      tags: Array.isArray(entry.tags) ? entry.tags.slice(0, 8) : (prev.tags || []),
+      right_text: entry.right_text || prev.right_text || '',
+      like_count: entry.like_count || prev.like_count || '',
+      liked_at: was ? Date.now() : (prev.liked_at || Date.now()),
+    };
+    this.likes = this.likes.filter((f) => f.series_id !== sid);
+    this.likes.unshift(merged);
+    this.likes = this.likes.slice(0, 300);
+    writeJson(this.likesFile, this.likes);
+    return this.getLikes();
+  }
+
+  getFollows() {
+    return [...this.follows].sort((a, b) => (b.followed_at || 0) - (a.followed_at || 0));
+  }
+
+  toggleFollow(creator) {
+    const uid = String((creator && creator.user_id) || '');
+    if (!uid) return this.getFollows();
+    const exists = this.follows.some((f) => String(f.user_id) === uid);
+    if (exists) {
+      this.follows = this.follows.filter((f) => String(f.user_id) !== uid);
+    } else {
+      this.follows.unshift({
+        user_id: uid,
+        name: creator.name || '创作者',
+        avatar: creator.avatar || '',
+        role: creator.role || '创作者',
+        description: creator.description || '',
+        fans_num: creator.fans_num === undefined ? null : creator.fans_num,
+        followed_at: Date.now(),
+      });
+      this.follows = this.follows.slice(0, 300);
+    }
+    writeJson(this.followsFile, this.follows);
+    return this.getFollows();
+  }
+
+  getAccountCache() {
+    return this.accountCache && typeof this.accountCache === 'object' ? this.accountCache : null;
+  }
+
+  setAccountCache(snapshot) {
+    this.accountCache = snapshot && typeof snapshot === 'object' ? snapshot : null;
+    try {
+      if (this.accountCache) writeJson(this.accountCacheFile, this.accountCache);
+      else fs.rmSync(this.accountCacheFile, { force: true });
+    } catch (_) {}
+    return this.getAccountCache();
+  }
+
+  clearAccountCache() {
+    this.accountCache = null;
+    try { fs.rmSync(this.accountCacheFile, { force: true }); } catch (_) {}
   }
 
   getStats() {

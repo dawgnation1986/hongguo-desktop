@@ -357,34 +357,60 @@ class AuthManager {
       if (win.isDestroyed()) return { ok: false, message: '登录会话已关闭' };
       const res = await win.webContents.executeJavaScript(
         `(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           const d = document.querySelector('[role="dialog"]');
           if (!d) return { error: '登录组件尚未就绪，请稍后重试' };
-          const input = d.querySelector('input[placeholder="请输入手机号"]');
+          const input = d.querySelector('input[placeholder="请输入手机号"]') || d.querySelector('input[type="tel"]');
           if (!input) return { error: '登录组件缺少手机号输入框' };
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-          setter.call(input, ${JSON.stringify(mobile)});
-          input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ${JSON.stringify(mobile)} }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-          input.blur();
-          await new Promise((r) => setTimeout(r, 150));
-          const send = [...d.querySelectorAll('span[role="button"],button')].find((x) => (x.textContent || '').trim() === '获取验证码');
+          input.focus();
+          const setVal = (el, value) => {
+            const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+            const prev = el.value;
+            setter.call(el, value);
+            const tracker = el._valueTracker;
+            if (tracker) tracker.setValue(prev || '');
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          };
+          setVal(input, ${JSON.stringify(mobile)});
+          await sleep(220);
+          const findSend = () => [...d.querySelectorAll('span[role="button"],button')].find((x) => /获取验证码|重新获取|秒后|已发送/.test((x.textContent || '').trim()));
+          const send = findSend();
           if (!send) return { error: '暂时找不到获取验证码按钮' };
+          const sendLabel = (send.textContent || '').trim();
+          if (!/获取验证码/.test(sendLabel)) return { error: '', sendText: sendLabel };
           const disabled = send.getAttribute('aria-disabled') === 'true' || /disabled/.test(String(send.className || ''));
-          if (disabled) return { error: '手机号校验未通过，请检查后重试' };
+          if (disabled) return { error: '手机号校验未通过，请检查号码后重试' };
           send.click();
-          await new Promise((r) => setTimeout(r, 2200));
-          const errEl = d.querySelector('.web-login-error');
-          const error = errEl ? (errEl.innerText || '').trim() : '';
-          const cur = [...d.querySelectorAll('span[role="button"],button')].find((x) => /验证码/.test(x.textContent || ''));
-          const sendText = cur ? (cur.textContent || '').trim() : '';
-          return { error, sendText };
+          let last = '';
+          for (let i = 0; i < 24; i++) {
+            await sleep(250);
+            const errEl = d.querySelector('.web-login-error') || d.querySelector('[role="alert"]');
+            let errText = errEl ? (errEl.innerText || '').trim() : '';
+            if (!errText) {
+              const toast = [...document.querySelectorAll('[class*="toast"],[class*="Toast"],[class*="message"]')].map((x) => (x.innerText || '').trim()).find((t) => /验证码|失败|频繁|上限|风控|异常/.test(t));
+              if (toast) errText = toast;
+            }
+            const cur = findSend();
+            const txt = cur ? (cur.textContent || '').trim() : '';
+            last = txt;
+            if (errText) return { error: errText, sendText: txt };
+            if (txt && txt !== sendLabel) return { error: '', sendText: txt };
+            const closed = !document.querySelector('[role="dialog"]');
+            if (closed) return { error: '', sendText: '已发送' };
+          }
+          return { error: '', sendText: last || sendLabel };
         })()`,
         true
       );
       const message = (res && res.error) || '';
       const sendText = (res && res.sendText) || '';
       const ok = !message && (/秒|重新获取|已发送/.test(sendText) || (sendText && sendText !== '获取验证码'));
-      return { ok, message: message || (ok ? '验证码已发送' : '验证码发送失败，请稍后重试') };
+      const failMsg = message
+        ? `验证码发送失败：${message}`
+        : '验证码发送失败。官网可能触发了频率限制或风控，请稍后重试，或直接使用「扫码登录」';
+      return { ok, message: message ? failMsg : (ok ? '验证码已发送' : failMsg) };
     } catch (e) {
       return { ok: false, message: (e && e.message) || '验证码发送失败，请稍后重试' };
     }
@@ -491,6 +517,7 @@ class AuthManager {
       this.api.clearAllCookies();
     } catch (_) {}
     this.store.setProfile(null);
+    try { this.store.clearAccountCache(); } catch (_) {}
     this._emitProfile(null);
     try {
       this.bridge.reset();

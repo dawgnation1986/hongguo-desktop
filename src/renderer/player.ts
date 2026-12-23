@@ -401,9 +401,20 @@
       this.nodes = new Map();
       this.raf = null;
       this.lastTime = -1;
-      this.lanes = 7;
+      this.lanes = 6;
       this.windowSec = 6.5;
       this.colors = ['#ffffff', '#ffe58f', '#b7eb8f', '#91d5ff', '#ffadd2', '#d3adf7'];
+      this.config = { size: 'md', opacity: 0.92, density: 'normal' };
+    }
+
+    setConfig(config = {}) {
+      this.config = {
+        size: config.size || this.config.size || 'md',
+        opacity: Number.isFinite(Number(config.opacity)) ? Number(config.opacity) : this.config.opacity,
+        density: config.density || this.config.density || 'normal',
+      };
+      const densityLanes = this.config.density === 'few' ? 4 : this.config.density === 'many' ? 8 : 6;
+      this.lanes = densityLanes;
     }
 
     setItems(items) {
@@ -444,21 +455,33 @@
       this.lastTime = t;
       const w = this.el.clientWidth || 480;
       const h = this.el.clientHeight || 700;
-      const laneH = Math.max(30, Math.floor((h * 0.72 - 20) / this.lanes));
+      const densityLanes = this.config && this.config.density === 'few' ? 4 : this.config && this.config.density === 'many' ? 8 : 6;
+      const lanes = Math.max(3, Math.min(10, Math.min(densityLanes, Math.floor((h * 0.72) / 30))));
+      const laneH = Math.max(26, Math.floor((h * 0.72 - 20) / lanes));
+      const itemFilter = (it, i) => {
+        if (this.config.density === 'few') return i % 3 === 0;
+        if (this.config.density === 'many') return true;
+        return i % 2 === 0 || this.items.length < 60;
+      };
       const active = new Set();
       for (let i = 0; i < this.items.length; i++) {
         const it = this.items[i];
         const start = it.timeMs / 1000;
         if (t < start || t > start + this.windowSec) continue;
+        if (!itemFilter(it, i)) continue;
         active.add(i);
         let node = this.nodes.get(i);
         if (!node) {
           node = document.createElement('span');
           node.className = 'danmaku-item';
           node.textContent = it.content;
-          const lane = i % this.lanes;
+          const lane = i % lanes;
+          const sizeMap = { sm: 17, md: 20, lg: 24 };
+          const fontSize = sizeMap[this.config.size] || 20;
           node.style.top = 12 + lane * laneH + 'px';
-          node.style.color = this.colors[i % this.colors.length];
+          node.style.fontSize = fontSize + 'px';
+          node.style.opacity = String(Math.max(0.2, Math.min(1, this.config.opacity)));
+          node.style.color = /^#[0-9a-fA-F]{6}$/.test(it.color || '') ? it.color : this.colors[i % this.colors.length];
           this.el.appendChild(node);
           this.nodes.set(i, node);
         }

@@ -70,17 +70,20 @@ function requireSdk() {
 }
 
 const EPISODE_INFLIGHT = new Map();
+const EPISODE_MEM = new Map();
+const EPISODE_DISK_FRESH_MS = 10 * 60 * 1000;
 
 function episodeCachePath(dataDir, sid) {
   const safe = String(sid || '').replace(/[^0-9A-Za-z_-]/g, '_');
   return path.join(dataDir, 'episodes-cache', `${safe}.json`);
 }
 
-function readEpisodeDiskCache(sid) {
+function readEpisodeDiskCache(sid, maxAgeMs = 0) {
   try {
     const { dataDir } = requireSdk();
     const raw = JSON.parse(fs.readFileSync(episodeCachePath(dataDir, sid), 'utf8'));
     const payload = raw && raw.payload;
+    if (maxAgeMs > 0 && raw && raw.savedAt && Date.now() - Number(raw.savedAt) > maxAgeMs) return null;
     if (payload && Array.isArray(payload.items) && payload.items.length) {
       return { ...payload, cached: true };
     }
@@ -100,8 +103,18 @@ function writeEpisodeDiskCache(sid, payload) {
   } catch (_) {}
 }
 
-async function getEpisodes(seriesId) {
+async function getEpisodes(seriesId, options = {}) {
   const sid = String(seriesId);
+  const force = !!(options && options.force);
+  if (!force) {
+    const mem = EPISODE_MEM.get(sid);
+    if (mem && Date.now() - mem.at < EPISODE_DISK_FRESH_MS) return mem.payload;
+    const fresh = readEpisodeDiskCache(sid, EPISODE_DISK_FRESH_MS);
+    if (fresh) {
+      EPISODE_MEM.set(sid, { at: Date.now(), payload: fresh });
+      return fresh;
+    }
+  }
   const pending = EPISODE_INFLIGHT.get(sid);
   if (pending) return pending;
   const task = (async () => {
@@ -141,10 +154,14 @@ async function getEpisodes(seriesId) {
         source: 'app',
       };
       writeEpisodeDiskCache(sid, payload);
+      EPISODE_MEM.set(sid, { at: Date.now(), payload });
       return payload;
     } catch (e) {
       const cached = readEpisodeDiskCache(sid);
-      if (cached) return cached;
+      if (cached) {
+        EPISODE_MEM.set(sid, { at: Date.now(), payload: cached });
+        return cached;
+      }
       throw e;
     }
   })();

@@ -1,6 +1,6 @@
 {
   "name": "hongguo-desktop",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "红果短剧桌面版 - 自绘 UI + 原生数据层 + App 播放 SDK",
   "main": "build/main/main.js",
   "author": "local",

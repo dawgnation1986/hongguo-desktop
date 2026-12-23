@@ -530,6 +530,7 @@ class HongguoAPI {
         id: d.id || '',
         content: String(d.content || '').slice(0, 60),
         timeMs: Number(d.offset_time_ms || 0),
+        color: typeof d.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(d.color) ? d.color : '',
       }));
     };
     const seen = new Set();

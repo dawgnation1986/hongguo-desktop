@@ -286,12 +286,47 @@ async function appSuggest(query) {
   return out;
 }
 
+
+/**
+ * 拉取 App 弹幕，按 30 秒窗口分页合并。
+ * 官网网页 /api/pc/danmaku 返回条数有限，这里作为补充源。
+ */
+async function fetchAppDanmaku(seriesId, itemId, durationSec) {
+  const sid = String(seriesId || '');
+  const vid = String(itemId || '');
+  if (!/^\d{10,30}$/.test(sid) || !/^\d{10,30}$/.test(vid)) return [];
+  const totalMs = Math.max(1000, Math.min(86400000, Math.round((Number(durationSec) || 60) * 1000)));
+  const episodeId = `hongguo:${sid}:${vid}`;
+  const starts = [];
+  for (let t = 0; t < totalMs && starts.length < 12; t += 30000) starts.push(t);
+  const out = [];
+  const seen = new Set();
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < starts.length) {
+      const start = starts[cursor++];
+      try {
+        const page = await portableApi.fetchAppDanmakuPage(episodeId, start, totalMs);
+        for (const it of (page && page.items) || []) {
+          const key = it.id || `${it.timeMs}:${it.text}`;
+          if (!it.text || seen.has(key)) continue;
+          seen.add(key);
+          out.push({ id: it.id || key, content: String(it.text).slice(0, 80), timeMs: Number(it.timeMs) || 0, color: it.color || '' });
+        }
+      } catch (_) {}
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  return out;
+}
+
 module.exports = {
   creatorList,
   creatorProfile,
   creatorWorks,
   discoverBookmall,
   appSuggest,
+  fetchAppDanmaku,
   // 调试/测试用
   portableApi,
 };

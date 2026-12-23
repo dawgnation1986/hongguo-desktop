@@ -23,7 +23,8 @@ contextBridge.exposeInMainWorld('hongguo', {
   api: {
     getFeed: (count, cursor) => call('api:feed', count, cursor),
     getDetail: (seriesId) => call('api:detail', seriesId),
-    getEpisodes: (seriesId) => call('api:episodes', seriesId),
+    getEpisodes: (seriesId, options) => call('api:episodes', seriesId, options || {}),
+    getPersonalized: () => call('api:personalized'),
     getRank: (board, page) => call('api:rank', board, page),
     getCategory: (route, page, sub) => call('api:category', route, page, sub),
     getCreators: (seriesId) => call('api:creators', seriesId),
@@ -53,6 +54,7 @@ contextBridge.exposeInMainWorld('hongguo', {
     getFavorites: (options) => call('account:favorites', options || {}),
     getLikes: (options) => call('account:likes', options || {}),
     getHistory: (options) => call('account:history', options || {}),
+    getSnapshot: (options) => call('account:snapshot', options || {}),
   },
   stream: {
     open: (args) => call('stream:open', args),
@@ -84,6 +86,14 @@ contextBridge.exposeInMainWorld('hongguo', {
     get: () => call('favorites:get'),
     add: (entry) => call('favorites:add', entry),
     remove: (seriesId) => call('favorites:remove', seriesId),
+  },
+  likes: {
+    get: () => call('likes:get'),
+    set: (entry, liked) => call('likes:set', { entry, liked }),
+  },
+  follows: {
+    get: () => call('follows:get'),
+    toggle: (creator) => call('follows:toggle', creator),
   },
   stats: {
     get: () => call('stats:get'),

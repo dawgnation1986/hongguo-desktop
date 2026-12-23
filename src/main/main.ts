@@ -91,6 +91,124 @@ function handle(channel, fn) {
   });
 }
 
+
+let personalizedCache = { at: 0, key: '', data: null };
+
+function seedKeywords() {
+  const tags = [];
+  const titles = [];
+  const push = (entry) => {
+    if (!entry) return;
+    for (const t of entry.tags || entry.series_tags || []) {
+      const v = String(t || '').trim();
+      if (v && !tags.includes(v)) tags.push(v);
+    }
+    const title = String(entry.series_name || entry.name || '').trim();
+    if (title && !titles.includes(title)) titles.push(title);
+  };
+  for (const x of store.getFavorites()) push(x);
+  for (const x of store.getLikes()) push(x);
+  for (const x of store.getHistory().slice(0, 30)) push(x);
+  const followedNames = new Set(store.getFollows().map((f) => String(f.name || '')));
+  const tokens = new Set();
+  for (const title of titles) {
+    const clean = title.replace(/[\s：:，。！？!?《》【】()（）]+/g, '');
+    for (let i = 0; i + 1 < clean.length && i < 18; i++) {
+      const g = clean.slice(i, i + 2);
+      if (!/^[0-9a-zA-Z]+$/.test(g)) tokens.add(g);
+    }
+  }
+  return {
+    tags: tags.slice(0, 24),
+    titles: titles.slice(0, 24),
+    tokens: [...tokens].slice(0, 40),
+    followedNames,
+    seen: new Set([...store.getFavorites(), ...store.getLikes(), ...store.getHistory()].map((x) => String(x.series_id || ''))),
+  };
+}
+
+async function personalizedRecommendations() {
+  const seeds = seedKeywords();
+  const key = JSON.stringify([seeds.tags.slice(0, 12), seeds.titles.slice(0, 12)]);
+  if (personalizedCache.data && personalizedCache.key === key && Date.now() - personalizedCache.at < 5 * 60 * 1000) {
+    return personalizedCache.data;
+  }
+  const hasSeed = seeds.tags.length || seeds.titles.length || seeds.followedNames.size;
+  if (!hasSeed) {
+    const data = { items: [], basis: '收藏、点赞或观看几部短剧后，这里会优先推荐同题材内容', seeds: 0 };
+    personalizedCache = { at: Date.now(), key, data };
+    return data;
+  }
+  let pool = [];
+  try {
+    const feed = await api.getFeed(24);
+    pool = pool.concat(feed.items || []);
+  } catch (e) {
+    log('[personalized] feed failed: ' + ((e && e.message) || e));
+  }
+  const byId = new Map();
+  for (const it of pool) {
+    if (!it || !it.series_id) continue;
+    if (seeds.seen.has(String(it.series_id))) continue;
+    if (!byId.has(String(it.series_id))) byId.set(String(it.series_id), it);
+  }
+  const scored = [];
+  for (const it of byId.values()) {
+    const tags = (it.tags || []).map((x) => String(x));
+    const name = String(it.name || '');
+    const intro = String(it.intro || '');
+    let score = 0;
+    for (const tag of seeds.tags) {
+      if (tags.some((t) => t === tag || t.includes(tag) || tag.includes(t))) score += 6;
+      if (name.includes(tag)) score += 3;
+    }
+    for (const token of seeds.tokens) {
+      if (name.includes(token)) score += 2;
+      else if (intro.includes(token)) score += 0.6;
+    }
+    for (const cname of seeds.followedNames) {
+      if (cname && (name.includes(cname) || intro.includes(cname))) score += 2;
+    }
+    if (score > 0) scored.push({ ...it, _score: score });
+  }
+  scored.sort((a, b) => b._score - a._score);
+  const items = scored.slice(0, 12).map(({ _score, ...it }) => it);
+  const data = {
+    items,
+    basis: items.length ? `根据你收藏、点赞与观看记录中的 ${[...new Set(seeds.tags)].slice(0, 3).join('、') || '题材偏好'} 生成` : '暂时没有找到更多同题材内容，可以多收藏几部再试',
+    seeds: seeds.tags.length + seeds.titles.length,
+  };
+  personalizedCache = { at: Date.now(), key, data };
+  return data;
+}
+
+async function accountSnapshot(options = {}) {
+  const profile = store.getProfile();
+  if (!profile || !(profile.userId || profile.nickname)) return { loggedIn: false, favorites: null, likes: null, history: null };
+  const cached = store.getAccountCache();
+  const force = !!(options && options.force);
+  if (!force && cached && cached.syncedAt && Date.now() - Number(cached.syncedAt) < 5 * 60 * 1000) {
+    return { ...cached, loggedIn: true, cached: true };
+  }
+  const kinds = ['favorites', 'likes', 'history'];
+  const results = await Promise.allSettled(kinds.map((kind) => officialBridge.library(kind, { offset: 0, count: 20 })));
+  const next = { ...(cached || {}) };
+  const failed = [];
+  kinds.forEach((kind, i) => {
+    if (results[i].status === 'fulfilled') next[kind] = results[i].value;
+    else failed.push({ kind, message: (results[i].reason && results[i].reason.message) || '同步失败' });
+  });
+  if (failed.length && !kinds.some((k, i) => results[i].status === 'fulfilled')) {
+    if (cached) return { ...cached, loggedIn: true, cached: true, offline: true, failed };
+    throw new Error(failed[0] ? failed[0].message : '账号同步失败');
+  }
+  next.syncedAt = Date.now();
+  next.loggedIn = true;
+  next.failed = failed;
+  store.setAccountCache(next);
+  return next;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -178,9 +296,9 @@ function registerIpc() {
     }
   });
   handle('api:detail', (seriesId) => api.getDetail(seriesId));
-  handle('api:episodes', async (seriesId) => {
+  handle('api:episodes', async (seriesId, options) => {
     try {
-      const full = await appSdk.getEpisodes(seriesId);
+      const full = await appSdk.getEpisodes(seriesId, options || {});
       if (full && full.items && full.items.length) return full;
     } catch (e) {
       log(`[app-sdk] episodes failed for ${seriesId}: ${(e && e.message) || e}`);
@@ -190,7 +308,25 @@ function registerIpc() {
   handle('api:rank', (board, page) => api.getRank(board || 'hot-drama', page || 1));
   handle('api:category', (route, page, sub) => api.getCategory(route || 'real-drama', page || 1, sub || ''));
   handle('api:comments', (args) => api.getComments(args || {}));
-  handle('api:danmaku', (args) => api.getDanmaku(args || {}));
+  handle('api:danmaku', async (args) => {
+    const a = args || {};
+    const [web, app] = await Promise.all([
+      api.getDanmaku(a).catch(() => []),
+      appContent.fetchAppDanmaku(a.seriesId, a.itemId, a.duration).catch(() => []),
+    ]);
+    const seen = new Set();
+    const merged = [];
+    for (const d of [...(web || []), ...(app || [])]) {
+      if (!d || !d.content) continue;
+      const key = d.id || `${d.timeMs}:${d.content}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(d);
+    }
+    merged.sort((x, y) => (x.timeMs || 0) - (y.timeMs || 0));
+    return merged.slice(0, 900);
+  });
+  handle('api:personalized', () => personalizedRecommendations());
   handle('api:search', (query, page) => officialBridge.search(query, page));
   handle('api:suggest', (query) => officialBridge.suggest(query));
 
@@ -206,6 +342,7 @@ function registerIpc() {
   handle('account:favorites', (options) => officialBridge.library('favorites', options || {}));
   handle('account:likes', (options) => officialBridge.library('likes', options || {}));
   handle('account:history', (options) => officialBridge.library('history', options || {}));
+  handle('account:snapshot', (options) => accountSnapshot(options || {}));
 
   handle('stream:open', async (args) => {
     if (appSdk.isAppVid(args.itemId)) {
@@ -294,6 +431,14 @@ function registerIpc() {
   handle('favorites:get', () => store.getFavorites());
   handle('favorites:add', (entry) => store.addFavorite(entry));
   handle('favorites:remove', (seriesId) => store.removeFavorite(seriesId));
+
+  handle('likes:get', () => store.getLikes());
+  handle('likes:set', (args) => {
+    const a = args || {};
+    return store.setLike(a.entry || {}, a.liked !== false);
+  });
+  handle('follows:get', () => store.getFollows());
+  handle('follows:toggle', (creator) => store.toggleFollow(creator || {}));
 
   handle('stats:get', () => store.getStats());
   handle('stats:add', (seconds) => store.addWatch(seconds));

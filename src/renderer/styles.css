@@ -6938,3 +6938,171 @@ body[data-theme="card"] .me-recent-bar {
   width: 14px;
   height: 14px;
 }
+
+/* ================= v1.8.0 点赞/关注/推荐/评论范围 ================= */
+
+.short-like-btn.active .short-act-ico,
+.short-like-btn.active .short-act-label {
+  color: #ff355d;
+}
+.short-like-btn.active .short-act-ico svg {
+  fill: #ff355d;
+}
+.short-fav-btn.active .short-act-ico,
+.short-fav-btn.active .short-act-label {
+  color: #ffc53d;
+}
+
+.short-act.pop .short-act-ico {
+  animation: act-burst 0.36s ease;
+}
+@keyframes act-burst {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.32); }
+  100% { transform: scale(1); }
+}
+
+.btn.like-btn.active {
+  background: rgba(255, 53, 93, 0.16);
+  border-color: rgba(255, 53, 93, 0.45);
+  color: #ff5c7c;
+}
+.btn.fav-btn.active {
+  background: rgba(255, 197, 61, 0.14);
+  border-color: rgba(255, 197, 61, 0.38);
+  color: #ffd166;
+}
+
+.side-comments-toolbar {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.side-scope-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+}
+.side-scope-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-3, #969aa6);
+  font-size: 12px;
+  line-height: 1;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.side-scope-tab.active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.side-scope-tab:hover {
+  color: #fff;
+}
+
+.me-follow-section {
+  margin-top: 18px;
+}
+.me-follow-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+.me-follow-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--panel, #17191f);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+.me-follow-card:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  transform: translateY(-1px);
+}
+.me-follow-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex: 0 0 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.me-follow-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.me-follow-avatar svg {
+  width: 22px;
+  height: 22px;
+}
+.me-follow-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.me-follow-info b {
+  font-size: 14px;
+  color: var(--text-1, #fff);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.me-follow-info span {
+  font-size: 12px;
+  color: var(--text-3, #969aa6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-personalized .section-head {
+  margin-bottom: 12px;
+}
+.form-range {
+  width: 180px;
+  accent-color: #ff3b4e;
+}
+
+.player-side,
+.ps-content {
+  overscroll-behavior: contain;
+}
+
+.short-heart-burst {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 84px;
+  height: 84px;
+  margin: -42px 0 0 -42px;
+  color: #ff355d;
+  z-index: 8;
+  pointer-events: none;
+  animation: heart-burst 0.7s ease forwards;
+}
+.short-heart-burst svg {
+  width: 100%;
+  height: 100%;
+  fill: #ff355d;
+  filter: drop-shadow(0 4px 18px rgba(255, 53, 93, 0.55));
+}
+@keyframes heart-burst {
+  0% { opacity: 0; transform: scale(0.4) rotate(-12deg); }
+  28% { opacity: 1; transform: scale(1.15) rotate(4deg); }
+  100% { opacity: 0; transform: scale(1.35) translateY(-26px) rotate(0deg); }
+}
