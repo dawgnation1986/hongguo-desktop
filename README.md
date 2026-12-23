@@ -10,9 +10,9 @@
 > 非官方客户端，仅供个人学习研究使用；接口与内容版权归原平台所有。
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 
-## 功能（v1.6.0）
+## 功能（v1.7.0）
 
-- **TypeScript 源码与 Node.js 构建**：主进程与渲染层源码均为 `src/**/*.ts`，通过 `tsc` 编译到 `build/`，Electron 入口为 `build/main/main.js`；`npm run build` 完成编译并复制静态渲染文件，GitHub 语言统计以 TypeScript 为主（`vendor/hg` 与解密 Worker 标记为 vendored）
+- **TypeScript 源码与 Node.js 构建**：主进程与渲染层源码均为 `src/**/*.ts`，通过 `tsc` 编译到 `build/`，Electron 入口为 `build/main/main.js`；`npm run build` 由 `tsc` 编译并内联复制静态渲染文件，GitHub 语言统计以 TypeScript 为主（`vendor/hg` 与解密 Worker 标记为 vendored）
 - **抖音式沉浸刷剧（启动默认页）**：
   - 默认进入「沉浸刷剧」推荐流，顶部可切换推荐 / 真人剧 / 漫剧 / AI 剧；页面采用 9:16 竖屏舞台 + 模糊封面背景填充，PC 宽屏下也保持短视频观感
   - 自动试看第 1 集：打开页面即获取分集并播放第 1 集，试看基于 App 完整分集链路；不再等待官网详情接口，直接取 App 分集起播，详情在起播成功后后台补齐
@@ -20,6 +20,8 @@
   - 画面按「等比铺满、裁切超过 12% 时完整显示」规则自动选择 `cover` / `contain`
   - 滚轮上下、方向键 ↑↓、键盘 J/K 切换上一部 / 下一部；推荐流使用 `initial → load_more` 游标协议自动触底续页，真人剧 / 漫剧 / AI 剧按分类分页并在临近末尾自动加载，可无限下滑
   - 单击画面暂停 / 继续，双击画面或按 F 收藏；右侧竖排头像（直接打开创作者主页）、收藏、评论、静音、暂停按钮；底部「选集 / 详情」与「全集播放」按钮，继续观看过则从上次进度续播
+  - 右侧操作栏新增「全屏」按钮：点击后在未切换走的情况下直接进入当前这部短剧的正式播放器全屏播放，并从试看进度处继续播放
+  - 从沉浸刷剧页切换到其他页面或进入播放器后再返回，会按剧集分别保留试看播放位置；播放器返回后也不会从 0 重头开始
   - 评论从右侧半屏抽屉滑出，支持滚动查看官方评论；播放进度显示在卡片底部
   - 切换频道后离开再返回会保留当前频道、已加载列表与播放位置；「换一批」可重置当前频道
 - **创作者个人主页**：
@@ -66,6 +68,8 @@
   - App 解密片源与旧版直链片源均走本地 Range 代理，支持进度拖动、上下集、续播
   - 官网新版加密资源保留 MSE 双 SourceBuffer（H.264 + AAC）边下边解边播
   - 自定义进度条、无级倍速、音量、静音、全屏、快捷键（空格 / 左右方向键 / F / Esc）
+  - 操作条（底部控制栏与顶部标题栏）在鼠标静止 2 秒后自动隐藏，移动鼠标、滚动、按键或点击时立即恢复；拖动进度、打开倍速面板或选择清晰度时不会误隐藏
+  - 操作条新增「选集」按钮，可一键展开 / 收起选集抽屉；抽屉悬浮在视频右侧并随播放器一起进入全屏，展开时按钮切换为「收起」，再次点击即可收起
   - 侧栏新增「评论」选项卡，与选集 / 剧情并列；展示剧集评论总数、评论列表、失败重试与加载更多，切换选项卡后保留已加载内容
   - 弹幕层按视频画面区域对齐，多轨滚动，可开关
   - 自动连播、下一集预加载、5 秒节流保存播放进度
@@ -98,7 +102,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.6.0-win-x64.zip`
+1. 解压 `dist/HongGuoDesktop-1.7.0-win-x64.zip`
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -157,7 +161,7 @@ npm install                 # 运行依赖 heic-convert；devDependencies：type
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.6.0-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.7.0-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -188,7 +192,6 @@ src/renderer/    （全部为 .ts，tsc 编译到 build/renderer/；index.html �
   player.ts       MsePlayer（MSE 双 SourceBuffer + legacy/本地直链模式）+ DanmakuLayer（多轨弹幕）
   app.ts          页面栈与状态：抖音式沉浸刷剧、创作者主页、App 发现、我的主页、首页推荐、搜索、榜单、分类、详情、记录与统计、片单续播、自动加载、下载、播放器、设置、登录弹窗、账号
 
-scripts/copy-static.cjs  TypeScript 编译后复制渲染层 HTML / CSS 到 build/renderer/
 
 vendor/hg/        移植自 sunnysky123/hongguo-web 的 App 播放 SDK
   config.json     设备与客户端常量配置
@@ -226,6 +229,15 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.7.0（2026-12-23）
+
+- 沉浸刷剧全屏直达：右侧操作栏新增「全屏」按钮，点击后进入当前短剧的正式播放器并请求全屏，沿用试看进度续播（分集缓存命中时同步触发全屏，保留用户点击手势）
+- 刷剧位置保留：沉浸刷剧状态按 `series_id` 缓存每部剧的 `item_id / currentTime / duration`，在 `leaveShorts`、切卡与离开页面时写入，重新进入时从上次位置继续播放；从播放器返回沉浸页同样保留位置
+- 播放器操作条自动隐藏：底部控制栏与顶部标题栏在鼠标静止 2 秒后淡出并禁用点击；`pointermove / pointerdown / wheel / pointerup / 键盘 / 全屏切换` 会重新计时显示，拖动进度条、打开倍速面板、聚焦清晰度下拉时暂不隐藏
+- 播放器悬浮选集抽屉：`aside.player-side` 移入 `#player-stage` 内部，改为右侧滑入浮层，全屏状态下同样可见；控制栏新增「选集 / 收起」按钮，点击切换 `side-open` 与 `aria-expanded`，展开时自动定位到选集标签
+- 构建去脚本化：`scripts/copy-static.cjs` 移除，静态文件复制内联到 `package.json` 的 `build` 命令
+- 无头 Electron + Playwright 端到端：刷剧试看播放 → 点击全屏进入正式播放器（`fullscreenElement=#player-stage`）并从试看进度续播；鼠标静止 2 秒后操作条 `opacity=0`，移动鼠标恢复；全屏中点击「选集」展开 6 集浮层并位于视口右侧，再次点击收起；返回刷剧页与切换首页再返回均保留播放位置；无渲染层报错
 
 ### v1.6.0（2026-12-23）
 

@@ -1,13 +1,13 @@
 {
   "name": "hongguo-desktop",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "红果短剧桌面版 - 自绘 UI + 原生数据层 + App 播放 SDK",
   "main": "build/main/main.js",
   "author": "local",
   "license": "GPL-3.0-only",
   "private": true,
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-static.cjs",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs'),p=require('path');const to=p.join('build','renderer');fs.mkdirSync(to,{recursive:true});for(const n of ['index.html','styles.css'])fs.copyFileSync(p.join('src','renderer',n),p.join(to,n));console.log('[build] static files copied')\"",
     "start": "npm run build && electron .",
     "start:headless": "npm run build && xvfb-run -a electron . --no-sandbox --disable-gpu",
     "pack:win": "npm run build && electron-builder --win zip --x64",

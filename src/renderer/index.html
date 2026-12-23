@@ -170,6 +170,9 @@
                 <button class="ctrl-btn text-btn" id="btn-download" title="下载本集">
                   <span class="ico" data-icon="download-small"></span><span>下载</span>
                 </button>
+                <button class="ctrl-btn text-btn" id="btn-episodes" title="展开选集" aria-expanded="false">
+                  <span class="ico" data-icon="film"></span><span id="btn-episodes-label">选集</span>
+                </button>
                 <button class="ctrl-btn" id="btn-mute" title="静音">
                   <span class="ico" id="icon-volume" data-icon="volume"></span>
                 </button>
@@ -179,20 +182,20 @@
                 </button>
               </div>
             </div>
-          </div>
 
-          <aside class="player-side">
-            <div class="ps-header">
-              <div class="ps-series" id="ps-series"></div>
-              <div class="ps-meta" id="ps-meta"></div>
-            </div>
-            <div class="ps-tabs">
-              <button class="ps-tab active" data-ps-tab="eps">选集</button>
-              <button class="ps-tab" data-ps-tab="summary">剧情</button>
-              <button class="ps-tab" data-ps-tab="comments">评论</button>
-            </div>
-            <div class="ps-content" id="ps-content"></div>
-          </aside>
+            <aside class="player-side" id="player-side">
+              <div class="ps-header">
+                <div class="ps-series" id="ps-series"></div>
+                <div class="ps-meta" id="ps-meta"></div>
+              </div>
+              <div class="ps-tabs">
+                <button class="ps-tab active" data-ps-tab="eps">选集</button>
+                <button class="ps-tab" data-ps-tab="summary">剧情</button>
+                <button class="ps-tab" data-ps-tab="comments">评论</button>
+              </div>
+              <div class="ps-content" id="ps-content"></div>
+            </aside>
+          </div>
         </section>
 
         <section class="shorts-view hidden" id="shorts-view"></section>

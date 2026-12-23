@@ -788,6 +788,9 @@
         muted: false,
         shortsClickTimer: null,
         prewarmTried: new Set(),
+        positions: new Map(),
+        activeSeriesId: '',
+        activeItemId: '',
       };
     }
     return state.shorts;
@@ -884,6 +887,10 @@
           <button class="short-act" type="button" data-action="short-playpause" title="暂停/继续">
             <span class="short-act-ico">${ICON('pause')}</span>
             <span class="short-act-label">暂停</span>
+          </button>
+          <button class="short-act" type="button" data-action="short-fullscreen" data-series-id="${esc(item.series_id)}" title="全屏进入这部短剧播放">
+            <span class="short-act-ico">${ICON('fullscreen')}</span>
+            <span class="short-act-label">全屏</span>
           </button>
         </div>
         <div class="short-progress"><div class="short-progress-in"></div></div>
@@ -1014,6 +1021,22 @@
 
   function destroyShortsPlayer() {
     const S = shortsEnsureState();
+    if (S.videoEl && S.activeSeriesId) {
+      try {
+        const t = Number(S.videoEl.currentTime) || 0;
+        const d = Number(S.videoEl.duration) || 0;
+        if (t > 0.2) {
+          S.positions.set(String(S.activeSeriesId), {
+            itemId: String(S.activeItemId || ''),
+            time: d > 0 && t >= d - 0.8 ? 0 : t,
+            duration: d,
+            updatedAt: Date.now(),
+          });
+        }
+      } catch (_) {}
+    }
+    S.activeSeriesId = '';
+    S.activeItemId = '';
     if (S.msePlayer) {
       try {
         S.msePlayer.destroy();
@@ -1147,6 +1170,16 @@
           return;
         }
         if (token !== S.loadToken || state.page !== 'shorts') return;
+        const sidKey = String(item.series_id);
+        const savedPos = S.positions.get(sidKey);
+        let resumeTime = 0;
+        if (savedPos && String(savedPos.itemId || '') === String(ep.item_id || '') && Number(savedPos.time) > 0.5) {
+          const savedDur = Number(savedPos.duration) || 0;
+          const savedTime = Number(savedPos.time) || 0;
+          resumeTime = savedDur > 0 && savedTime >= savedDur - 0.8 ? 0 : savedTime;
+        }
+        S.activeSeriesId = sidKey;
+        S.activeItemId = String(ep.item_id || '');
         if (fallbackData && fallbackData.detail && fallbackData.detail.series) {
           if (fallbackData.detail.series.name) {
             const titleEl = card.querySelector('.short-title');
@@ -1221,10 +1254,19 @@
         video.addEventListener('loadedmetadata', () => applyShortsVideoFit(video, card), { once: true });
         video.addEventListener('timeupdate', () => {
           if (token !== S.loadToken) return;
-          const dur = video.duration || 0;
-          const ratio = dur > 0 ? Math.min(1, (video.currentTime || 0) / dur) : 0;
+          const dur = Number(video.duration) || 0;
+          const cur = Number(video.currentTime) || 0;
+          const ratio = dur > 0 ? Math.min(1, cur / dur) : 0;
           const bar = card.querySelector('.short-progress-in');
           if (bar) bar.style.width = `${(ratio * 100).toFixed(1)}%`;
+          if (S.activeSeriesId === sidKey) {
+            S.positions.set(sidKey, {
+              itemId: String(ep.item_id || ''),
+              time: dur > 0 && cur >= dur - 0.8 ? 0 : cur,
+              duration: dur,
+              updatedAt: Date.now(),
+            });
+          }
         });
         video.addEventListener('play', () => {
           if (token === S.loadToken) updateShortPlayUI(card, true);
@@ -1238,7 +1280,7 @@
           definition: state.settings.definition,
           sessionId: cs.cursor && cs.cursor.sessionId ? cs.cursor.sessionId : '',
           entryId: item.entry_id || '',
-          startTime: 0,
+          startTime: resumeTime,
           autoplay: true,
           duration: ep.duration || 0,
         });
@@ -1627,10 +1669,114 @@
     ensureShortsLoaded(channel);
   }
 
+  function shortPreviewPosition(seriesId) {
+    const S = shortsEnsureState();
+    const sid = String(seriesId || '');
+    if (!sid) return null;
+    let time = 0;
+    let itemId = '';
+    if (S.videoEl && S.activeSeriesId === sid) {
+      time = Number(S.videoEl.currentTime) || 0;
+      itemId = String(S.activeItemId || '');
+    } else {
+      const saved = S.positions.get(sid);
+      if (saved) {
+        time = Number(saved.time) || 0;
+        itemId = String(saved.itemId || '');
+      }
+    }
+    if (time <= 0.5) return null;
+    return { time, itemId };
+  }
+
+  function requestShortsPlayerFullscreen() {
+    try {
+      if (!document.fullscreenElement && els.playerStage && els.playerStage.requestFullscreen) {
+        const r = els.playerStage.requestFullscreen();
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  async function openShortPlayback(seriesId, fullscreen = false) {
+    const S = shortsEnsureState();
+    const sid = String(seriesId || activeShortSeriesId());
+    if (!sid) return;
+    const preview = shortPreviewPosition(sid);
+    const cs = shortsChannelState(S.channel);
+    const item = cs.items.find((x) => String(x.series_id) === sid) || cs.items[cs.index] || null;
+    const cachedEpisodes = state.cache.episodes.get(sid);
+    const episodes = cachedEpisodes && Array.isArray(cachedEpisodes.items) ? cachedEpisodes.items : [];
+    const cachedDetail = state.cache.detail.get(sid);
+    const series =
+      (cachedDetail && cachedDetail.series) || {
+        series_id: sid,
+        name: (item && item.name) || '',
+        cover: (item && item.cover) || '',
+        intro: (item && item.intro) || '',
+        tags: (item && item.tags) || [],
+        episode_cnt: Number(item && item.episode_cnt) || 0,
+        right_text: (item && item.right_text) || '',
+      };
+    const resolveTarget = (eps) => {
+      let idx = 0;
+      let startTime = 0;
+      if (preview && eps[0] && String(eps[0].item_id || '') === String(preview.itemId || '')) {
+        idx = 0;
+        startTime = preview.time;
+      } else {
+        const rec = pickLatestResumeRecord(sid);
+        if (rec) {
+          const found = eps.findIndex((e) => String(e.item_id || '') === String(rec.item_id || ''));
+          idx = found >= 0 ? found : Math.max(0, Math.min((Number(rec.item_index) || 1) - 1, eps.length - 1));
+          startTime = Math.max(0, Number(rec.progress) || 0);
+        }
+      }
+      return { idx, startTime };
+    };
+    if (episodes.length) {
+      const { idx, startTime } = resolveTarget(episodes);
+      openPlayer({
+        series,
+        episodes,
+        index: idx,
+        startTime,
+        autoplay: true,
+        definition: state.settings.definition,
+        entry: state.feedEntries.get(sid),
+      });
+      if (fullscreen) requestShortsPlayerFullscreen();
+      return;
+    }
+    try {
+      const data = await getSeriesData(sid);
+      const list = (data && data.episodes && data.episodes.items) || [];
+      if (!list.length) {
+        showToast('该剧暂无分集信息', 'error');
+        return;
+      }
+      const { idx, startTime } = resolveTarget(list);
+      await openPlayer({
+        series: data.detail.series,
+        episodes: list,
+        index: idx,
+        startTime,
+        autoplay: true,
+        definition: state.settings.definition,
+        entry: state.feedEntries.get(sid),
+      });
+      if (fullscreen) setTimeout(requestShortsPlayerFullscreen, 80);
+    } catch (e) {
+      showToast(friendlyPlayError(e), 'error');
+    }
+  }
+
   async function openShortFull(seriesId) {
-    const h = state.history.find((x) => String(x.series_id) === String(seriesId) && x.progress > 2);
-    if (h) await continueHistoryEntry(seriesId);
-    else await openCardSeries(seriesId, 0);
+    await openShortPlayback(seriesId, false);
+  }
+
+  async function openShortFullscreen(seriesId) {
+    await openShortPlayback(seriesId, true);
   }
 
   function activeShortSeriesId() {
@@ -3843,6 +3989,69 @@
     updateSpeedUI(state.settings.playbackRate || 1);
   }
 
+  const PLAYER_IDLE_MS = 2000;
+  let playerIdleTimer = null;
+  let playerPointerDown = false;
+
+  function clearPlayerIdleTimer() {
+    if (playerIdleTimer) {
+      clearTimeout(playerIdleTimer);
+      playerIdleTimer = null;
+    }
+  }
+
+  function playerIdleBlocked() {
+    if (state.page !== 'player' || !state.player) return true;
+    if (state.loadingDrag || playerPointerDown) return true;
+    const pop = $('#speed-pop');
+    if (pop && !pop.classList.contains('hidden')) return true;
+    const active = document.activeElement;
+    if (active && active.tagName === 'SELECT' && els.playerView && els.playerView.contains(active)) return true;
+    return false;
+  }
+
+  function wakePlayerControls(schedule = true) {
+    if (!els.playerView || state.page !== 'player' || !state.player) return;
+    els.playerView.classList.remove('controls-hidden');
+    clearPlayerIdleTimer();
+    if (!schedule) return;
+    playerIdleTimer = setTimeout(() => {
+      playerIdleTimer = null;
+      if (playerIdleBlocked()) {
+        wakePlayerControls(true);
+        return;
+      }
+      els.playerView.classList.add('controls-hidden');
+    }, PLAYER_IDLE_MS);
+  }
+
+  function syncPlayerSidePanelUI() {
+    const p = state.player;
+    const open = !!(p && p.sideOpen);
+    els.playerView.classList.toggle('side-open', open);
+    const btn = $('#btn-episodes');
+    const label = $('#btn-episodes-label');
+    if (btn) {
+      btn.classList.toggle('active', open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.title = open ? '收起选集' : '展开选集';
+    }
+    if (label) label.textContent = open ? '收起' : '选集';
+  }
+
+  function togglePlayerSidePanel(forceOpen) {
+    const p = state.player;
+    if (!p) return;
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !p.sideOpen;
+    p.sideOpen = next;
+    if (next) {
+      p.sideTab = 'eps';
+      renderSidePanel();
+    }
+    syncPlayerSidePanelUI();
+    wakePlayerControls(true);
+  }
+
   function initPlayerOnce() {
     if (state.msePlayer) return;
     state.danmakuLayer = new window.DanmakuLayer(els.danmakuLayer);
@@ -3900,7 +4109,30 @@
     document.addEventListener('fullscreenchange', () => {
       syncDanmakuBox();
       setTimeout(syncDanmakuBox, 120);
+      wakePlayerControls(true);
     });
+
+    // 鼠标静止 2 秒后自动隐藏操作条，移动或操作时恢复
+    els.playerView.addEventListener('pointermove', () => wakePlayerControls(true), { passive: true });
+    els.playerView.addEventListener('wheel', () => wakePlayerControls(true), { passive: true });
+    els.playerView.addEventListener('mouseenter', () => wakePlayerControls(true));
+    els.playerView.addEventListener('pointerdown', () => {
+      playerPointerDown = true;
+      wakePlayerControls(false);
+    });
+    window.addEventListener('pointerup', () => {
+      if (!playerPointerDown) return;
+      playerPointerDown = false;
+      wakePlayerControls(true);
+    });
+    window.addEventListener('pointercancel', () => {
+      if (!playerPointerDown) return;
+      playerPointerDown = false;
+      wakePlayerControls(true);
+    });
+    els.playerView.addEventListener('focusin', () => wakePlayerControls(true));
+    v.addEventListener('play', () => wakePlayerControls(true));
+    v.addEventListener('pause', () => wakePlayerControls(true));
     v.addEventListener('click', () => {
       if (state.msePlayer && state.player && state.player.meta) state.msePlayer.toggle();
     });
@@ -3932,9 +4164,12 @@
       if (!p) return;
       const def = e.target.value;
       const t = els.video.currentTime || 0;
+      e.target.blur();
       switchEpisode(p.index, { startTime: t, autoplay: true, definition: def });
     });
+    $('#sel-def').addEventListener('blur', () => wakePlayerControls(true));
     $('#btn-download').addEventListener('click', downloadCurrentEpisode);
+    $('#btn-episodes').addEventListener('click', () => togglePlayerSidePanel());
     $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
     $('#player-back').addEventListener('click', goBack);
     els.playerLoading.addEventListener('click', (e) => {
@@ -4041,6 +4276,7 @@
     document.addEventListener('keydown', (e) => {
       if (state.page !== 'player' || !state.player || !state.player.meta) return;
       if (state.modalConfirm || $('#modal-root').children.length) return;
+      wakePlayerControls(true);
       const tag = (e.target && e.target.tagName) || '';
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
       if (e.code === 'Space') {
@@ -4079,6 +4315,7 @@
       entry: entry || null,
       meta: null,
       sideTab: 'eps',
+      sideOpen: false,
       epRangeStart: clampEpisodeRange(Math.max(0, Math.min(index, episodes.length - 1)), episodes.length),
       danmakuEnabled: !!state.settings.danmaku,
       danmakuItems: [],
@@ -4111,9 +4348,11 @@
     applyDanmakuVisibility();
     populatePlayerHeader();
     renderSidePanel();
+    syncPlayerSidePanelUI();
     resetPlayerProgressUI();
     startPlayerTimer();
     startCurrentLoad();
+    wakePlayerControls(true);
   }
 
   function startPlayerTimer() {
@@ -4614,8 +4853,11 @@
       state.danmakuLayer.stop();
       state.danmakuLayer.clear();
     }
+    clearPlayerIdleTimer();
+    playerPointerDown = false;
     if (state.msePlayer) state.msePlayer.destroy();
     els.playerView.classList.add('hidden');
+    els.playerView.classList.remove('side-open', 'controls-hidden');
     els.view.classList.remove('hidden');
     els.video.pause();
     setLoadingOverlay(false, '', false);
@@ -4854,6 +5096,8 @@
             navigate('detail', { seriesId: act.dataset.seriesId || '' });
           } else if (action === 'short-play-full') {
             await openShortFull(act.dataset.seriesId || activeShortSeriesId());
+          } else if (action === 'short-fullscreen') {
+            await openShortFullscreen(act.dataset.seriesId || activeShortSeriesId());
           } else if (action === 'short-creator') {
             const userId = act.dataset.userId || '';
             const sid = act.dataset.seriesId || '';
