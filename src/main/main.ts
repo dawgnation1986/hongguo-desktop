@@ -12,6 +12,7 @@ const { OfficialBridge } = require('./official');
 const { AuthManager } = require('./auth');
 const appSdk = require('./app-sdk');
 const appContent = require('./app-content');
+const cloud = require('./cloud');
 
 const DATA_DIR = process.env.HONGGUO_DATA_DIR
   ? path.resolve(process.env.HONGGUO_DATA_DIR)
@@ -42,6 +43,7 @@ let streamServer = null;
 let downloads = null;
 let officialBridge = null;
 let auth = null;
+let cloudStatusCache = null;
 let quitting = false;
 let auxShutdown = false;
 const playCache = new Map();
@@ -180,6 +182,59 @@ async function personalizedRecommendations() {
   };
   personalizedCache = { at: Date.now(), key, data };
   return data;
+}
+
+let cloudLinkTask = null;
+
+function linkCloudSession(profile, options = {}) {
+  if (cloudLinkTask) return cloudLinkTask;
+  cloudLinkTask = (async () => {
+    try {
+      const st = await cloud.adoptWebSession(api.cookieHeader, {
+        autoEnable: options.autoEnable !== false,
+        force: !!options.force,
+        accountId: profile && profile.userId,
+      });
+      cloudStatusCache = st;
+      sendToAll('cloud:update', st);
+      if (st && st.signedIn) log('[cloud] account session linked');
+      return st;
+    } catch (e) {
+      log('[cloud] session link failed: ' + ((e && e.message) || e));
+      const failed = { signedIn: false, account: null, error: (e && e.message) || '账号云端会话建立失败' };
+      cloudStatusCache = failed;
+      sendToAll('cloud:update', failed);
+      return failed;
+    } finally {
+      cloudLinkTask = null;
+    }
+  })();
+  return cloudLinkTask;
+}
+
+async function ensureCloudSession(options = {}) {
+  const profile = store.getProfile();
+  if (!profile || !(profile.userId || profile.nickname)) return { signedIn: false, account: null };
+  if (!options.refresh && cloudStatusCache && cloudStatusCache.signedIn
+      && String((cloudStatusCache.account && cloudStatusCache.account.id) || '') === String(profile.userId || '')) {
+    return cloudStatusCache;
+  }
+  if (cloudLinkTask) {
+    const pending = await cloudLinkTask;
+    if (pending && pending.signedIn) return pending;
+  }
+  try {
+    let st = await cloud.status();
+    if (st.signedIn && profile.userId
+        && String((st.account && st.account.id) || '') === String(profile.userId)) {
+      cloudStatusCache = st;
+      return st;
+    }
+    return await linkCloudSession(profile, { force: !!st.signedIn, autoEnable: options.autoEnable !== false });
+  } catch (e) {
+    log('[cloud] status failed: ' + ((e && e.message) || e));
+    return { signedIn: false, account: null, error: (e && e.message) || '账号云端会话建立失败' };
+  }
 }
 
 async function accountSnapshot(options = {}) {
@@ -344,6 +399,108 @@ function registerIpc() {
   handle('account:history', (options) => officialBridge.library('history', options || {}));
   handle('account:snapshot', (options) => accountSnapshot(options || {}));
 
+  handle('cloud:status', async () => {
+    const st = await ensureCloudSession({ refresh: true });
+    cloudStatusCache = st;
+    return st;
+  });
+  handle('cloud:setProgressSync', async (enabled) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) throw new Error('请先登录红果账号');
+    const next = await cloud.setProgressSync(!!enabled);
+    cloudStatusCache = next;
+    sendToAll('cloud:update', next);
+    return next;
+  });
+  handle('cloud:reportProgress', async (payload) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) return { success: false, queued: false, needLogin: true };
+    return cloud.reportProgress(payload || {});
+  });
+  handle('cloud:uploadLocalHistory', async () => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) throw new Error('请先登录红果账号');
+    const profile = store.getProfile();
+    return cloud.uploadLocalHistory(profile && profile.userId, store.getHistory());
+  });
+  handle('cloud:history', async (options) => {
+    await ensureCloudSession();
+    return cloud.history(!!(options && options.refresh));
+  });
+  handle('cloud:deleteHistory', async (seriesIds) => {
+    await ensureCloudSession();
+    return cloud.deleteHistory(seriesIds);
+  });
+  handle('cloud:favorites', async () => {
+    await ensureCloudSession();
+    return cloud.favorites();
+  });
+  handle('cloud:favoriteFolder', async (args) => {
+    await ensureCloudSession();
+    return cloud.favoriteFolder(args && args.folderId, (args && args.folderName) || '');
+  });
+  handle('cloud:setFavorite', async (args) => {
+    await ensureCloudSession();
+    return cloud.setFavorite(args && args.seriesId, !(args && args.favorite === false));
+  });
+  handle('cloud:moveFavorite', async (args) => {
+    await ensureCloudSession();
+    return cloud.moveFavorite(args || {});
+  });
+  handle('cloud:createFolder', async (name) => {
+    await ensureCloudSession();
+    return cloud.createFolder(name);
+  });
+  handle('cloud:renameFolder', async (args) => {
+    await ensureCloudSession();
+    return cloud.renameFolder(args && args.folderId, args && args.name);
+  });
+  handle('cloud:deleteFolders', async (folderIds) => {
+    await ensureCloudSession();
+    return cloud.deleteFolders(folderIds);
+  });
+  handle('cloud:getLikes', async (options) => {
+    await ensureCloudSession();
+    return cloud.getLikes(options || {});
+  });
+  handle('cloud:setLike', async (args) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) return { success: false, needLogin: true };
+    return cloud.setLike(args || {});
+  });
+  handle('cloud:setFollow', async (args) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) return { success: false, needLogin: true };
+    return cloud.setFollow(args || {});
+  });
+  handle('cloud:getReservations', async (options) => {
+    await ensureCloudSession();
+    return cloud.getReservations(options || {});
+  });
+  handle('cloud:setReservation', async (args) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) return { success: false, needLogin: true };
+    return cloud.setReservation(args || {});
+  });
+  handle('cloud:deleteReservations', async (itemIds) => {
+    await ensureCloudSession();
+    return cloud.deleteReservations(itemIds);
+  });
+  handle('cloud:publishInteraction', async (args) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) return { success: false, needLogin: true };
+    return cloud.publishInteraction(args || {});
+  });
+  handle('cloud:likeInteraction', async (args) => {
+    const st = await ensureCloudSession();
+    if (!st || !st.signedIn) return { success: false, needLogin: true };
+    return cloud.likeInteraction(args || {});
+  });
+  handle('cloud:deleteInteraction', async (args) => {
+    await ensureCloudSession();
+    return cloud.deleteInteraction(args || {});
+  });
+
   handle('stream:open', async (args) => {
     if (appSdk.isAppVid(args.itemId)) {
       const info = await appSdk.preparePlayback(args.itemId, args.definition, {
@@ -469,6 +626,19 @@ app.whenReady().then(async () => {
       log,
     });
     officialBridge = new OfficialBridge({ log });
+    cloud.init(DATA_DIR, {
+      log,
+      onProgress: (progress) => {
+        if (cloudStatusCache) {
+          cloudStatusCache = {
+            ...cloudStatusCache,
+            progress: { pending: progress.pending || 0, uploading: !!progress.uploading, lastUpload: progress.lastUpload || null },
+            syncEnabled: progress.enabled !== undefined ? !!progress.enabled : cloudStatusCache.syncEnabled,
+          };
+        }
+        sendToAll('cloud:progress', progress);
+      },
+    });
     auth = new AuthManager({
       api,
       store,
@@ -476,9 +646,20 @@ app.whenReady().then(async () => {
       log,
       getParentWindow: () => mainWindow,
       onUpdate: (profile) => sendToAll('auth:update', profile),
+      onLoginSuccess: (profile) => linkCloudSession(profile, { force: true }),
+      onLogout: () => {
+        cloudStatusCache = null;
+        return cloud.logout().catch(() => {}).then(() => sendToAll('cloud:update', { signedIn: false, account: null }));
+      },
     });
     registerIpc();
     createWindow();
+    // 旧版升级上来的登录态：自动用现有 Cookie 建立可写的账号云端会话
+    if (store.getProfile()) {
+      ensureCloudSession()
+        .then((st) => sendToAll('cloud:update', st))
+        .catch(() => {});
+    }
     // 预热 cookie 与隐藏官网会话（用于搜索签名/账号信息，不阻塞窗口显示）
     api.ensureCookie().catch(() => {});
     session.defaultSession.cookies

@@ -116,7 +116,17 @@ async function offlineDecrypt(spadeAB64, ctPath, outPath) {
   if (!Spade.isValidKey(key)) {
     throw new Error('spade 解包失败（可能为 ver2/AES-GCM 或格式异常）');
   }
+  return decryptWithKey(key, ctPath, outPath);
+}
 
+/** 新版玩家取流接口直接返回 32 位十六进制 content key，免去 spade 解包。 */
+async function offlineDecryptWithKey(keyHex, ctPath, outPath) {
+  const key = String(keyHex || '').trim();
+  if (!/^[a-f0-9]{32}$/i.test(key)) throw new Error('content key 格式无效');
+  return decryptWithKey(key, ctPath, outPath);
+}
+
+async function decryptWithKey(key, ctPath, outPath) {
   const outSize = fs.statSync(ctPath).size;
 
   // ---- 1. 定位并仅加载 moov 段 ----
@@ -511,6 +521,86 @@ async function ensureDecrypted(vid, quality, opts) {
   }
 }
 
+/**
+ * 用新版取流结果（直链 + 32 位 content key）落盘并解密。
+ * 复用同一套缓存命名与并发去重，避免新旧链路重复下载。
+ */
+async function ensureDramaDecrypted(vid, quality, playInfo, opts) {
+  fs.mkdirSync(cacheDir(), { recursive: true });
+  const p = cachePaths(vid, quality);
+  const allowBvc2 = !!(opts && opts.allowBvc2);
+  const usableCache = () => {
+    const hit = cachedPath(vid, quality);
+    if (hit === null) return null;
+    if (!allowBvc2 && isBvc2File(hit)) return null;
+    try { Mp4.normalizeByteVc2(hit); } catch (e) { /* 忽略 */ }
+    return hit;
+  };
+  const hit = usableCache();
+  if (hit !== null && hit !== p.raw) return hit;
+
+  const outKey = p.out + '|drama|' + (allowBvc2 ? 'bvc2' : 'std');
+  const exist = INFLIGHT.get(outKey);
+  if (exist !== undefined) return exist;
+
+  const task = (async () => {
+    const again = usableCache();
+    if (again !== null && again !== p.raw) return again;
+    const variants = Array.isArray(playInfo && playInfo.variants) && playInfo.variants.length
+      ? playInfo.variants : [playInfo];
+    const chosen = variants.find((v) => v && v.url && v.codec !== 'bytevc2')
+      || variants.find((v) => v && v.url);
+    if (!chosen || !chosen.url) throw new Error('新版取流结果无可用直链');
+    if (chosen.codec === 'bytevc2' && !allowBvc2) {
+      const err = new Error('本集仅提供 ByteVC2 片源');
+      err.code = 'BVC2_ONLY';
+      throw err;
+    }
+    const key = chosen.contentKey || (playInfo && playInfo.contentKey) || '';
+    const spade = chosen.spadeA || (playInfo && playInfo.spadeA) || '';
+    if (!key && !spade && chosen.codec === 'bytevc2') {
+      throw new Error('ByteVC2 片源缺少解密密钥');
+    }
+    if (!key && !spade && (chosen.encrypt === false || playInfo && playInfo.encrypt === false)) {
+      await download(chosen.url, p.out);
+      pruneCache();
+      return p.out;
+    }
+    await download(chosen.url, p.raw);
+    let r;
+    if (key) r = await offlineDecryptWithKey(key, p.raw, p.raw);
+    else if (spade) r = await offlineDecrypt(spade, p.raw, p.raw);
+    else {
+      // 无密钥也无加密标记：尝试探测是否本来就是明文 mp4（部分免费片源）
+      try {
+        const raf = fs.openSync(p.raw, 'r');
+        let moov = null;
+        try {
+          const len = fs.fstatSync(raf).size;
+          moov = Mp4.findMoov(new Mp4.FileHeadReader(raf), len);
+        } finally { fs.closeSync(raf); }
+        const plain = moov !== null && Mp4.stripEncryption(p.raw, p.out);
+        if (!plain) throw new Error('片源缺少解密信息');
+        deleteQuietly(p.raw);
+        pruneCache();
+        return p.out;
+      } catch (err) {
+        deleteQuietly(p.raw);
+        throw err;
+      }
+    }
+    const res = (r.path !== null && r.path !== undefined) ? r.path : p.raw;
+    pruneCache();
+    return res;
+  })();
+  INFLIGHT.set(outKey, task);
+  try {
+    return await task;
+  } finally {
+    INFLIGHT.delete(outKey);
+  }
+}
+
 // ==================== 缓存上限清理 ====================
 
 /**
@@ -590,9 +680,11 @@ module.exports = {
   videoTrack,
   download,
   offlineDecrypt,
+  offlineDecryptWithKey,
   cachePaths,
   cachedPath,
   ensureDecrypted,
+  ensureDramaDecrypted,
   prewarm,
   pruneCache,
   bvc2OnlyMessage,

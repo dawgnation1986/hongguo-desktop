@@ -7114,3 +7114,72 @@ body[data-theme="card"] .me-recent-bar {
   28% { opacity: 1; transform: scale(1.15) rotate(4deg); }
   100% { opacity: 0; transform: scale(1.35) translateY(-26px) rotate(0deg); }
 }
+
+/* v1.9.0 账号云端双向同步 */
+.cloud-sync-btn.active {
+  border-color: rgba(84, 192, 138, 0.55);
+  color: #7ee0b0;
+}
+.me-cloud-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.me-cloud-bar-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+.me-cloud-bar-text svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.me-cloud-bar .btn[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (max-width: 720px) {
+  .me-cloud-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* v1.9.0 播放器评论发送 */
+.side-comment-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px 0;
+}
+.side-comment-compose textarea {
+  flex: 1;
+  min-height: 54px;
+  max-height: 120px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+.side-comment-compose textarea:focus {
+  border-color: rgba(255, 53, 93, 0.55);
+}
+.side-comment-compose .btn {
+  flex-shrink: 0;
+}

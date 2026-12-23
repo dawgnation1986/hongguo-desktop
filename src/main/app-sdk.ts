@@ -59,8 +59,9 @@ function init(dataDir) {
   const Client = require('../../vendor/hg/service/client');
   const HgStream = require('../../vendor/hg/service/stream');
   const AppSource = require('../../vendor/hg/service/app-source');
+  const DramaSource = require('../../vendor/drama/app-source');
 
-  sdk = { dataDir, Client, HgStream, AppSource };
+  sdk = { dataDir, Client, HgStream, AppSource, DramaSource };
   return sdk;
 }
 
@@ -292,23 +293,79 @@ function definitionFromHeight(h) {
  * 准备一集可直链播放的明文 MP4。
  * 浏览器播放不允许 BVC2（黑屏无提示），下载/离线路径允许。
  */
+function bvc2PlaybackError() {
+  const err = new Error('本集仅提供 ByteVC2（H.266/VVC）片源，当前播放器无法解码；可下载后使用支持 VVC 的播放器观看');
+  err.code = 'BVC2_ONLY';
+  return err;
+}
+
+function friendlyUpstreamError(e) {
+  const code = (e && e.code) || '';
+  if (code === 'EMPTY_RESPONSE' || code === 'PLAYBACK_EMPTY_RESPONSE') {
+    const err = new Error('上游本次没有返回片源（空响应），已自动更换线路和播放身份；请点击“重试”或稍后再试');
+    err.code = 'PLAYBACK_EMPTY_RESPONSE';
+    err.retryable = true;
+    return err;
+  }
+  if (code === 'BUSINESS_REJECTED' && Number(e.businessCode) === 110001) {
+    const err = new Error('上游暂时限制取流，已自动更换播放身份；请稍后点击“重试”');
+    err.code = 'PLAYBACK_RATE_LIMITED';
+    err.retryable = true;
+    return err;
+  }
+  if (code === 'DEVICE_REGISTRATION_FAILED') {
+    const err = new Error('播放设备注册失败，请检查网络后重试');
+    err.code = 'DEVICE_REGISTRATION_FAILED';
+    err.retryable = true;
+    return err;
+  }
+  if (code === 'PLAYBACK_CIRCUIT_OPEN') {
+    const err = new Error('上游暂时限流，请稍后点击“重试”');
+    err.code = 'PLAYBACK_RATE_LIMITED';
+    err.retryable = true;
+    return err;
+  }
+  return null;
+}
+
+/** 解析一集的可播放明文 MP4：新版取流优先，失败才退回旧 SDK 路径。 */
+async function resolvePlayableFile(id, q, allowBvc2) {
+  const { HgStream, AppSource, DramaSource } = requireSdk();
+  const cached = HgStream.cachedPath(id, q);
+  if (cached) return cached;
+  const dramaQ = q === '480p' ? '540p' : q;
+  let lastError = null;
+  try {
+    const info = await DramaSource.fetchAppPlayUrl(id, {
+      quality: dramaQ,
+      preferH264: true,
+      allowLowerQuality: true,
+      allowSdk: false,
+    });
+    if (info && info.codec === 'bytevc2' && !allowBvc2) throw bvc2PlaybackError();
+    return await HgStream.ensureDramaDecrypted(id, q, info, { allowBvc2 });
+  } catch (e) {
+    if (e && (e.code === 'BVC2_ONLY' || e.code === AppSource.ERR_BVC2_ONLY)) throw bvc2PlaybackError();
+    const friendly = friendlyUpstreamError(e);
+    if (friendly && !allowBvc2) throw friendly;
+    lastError = e;
+  }
+  try {
+    return await HgStream.ensureDecrypted(id, q, { allowBvc2 });
+  } catch (e) {
+    if (e && (e.code === AppSource.ERR_BVC2_ONLY || e.code === 'BVC2_ONLY')) throw bvc2PlaybackError();
+    const friendly = friendlyUpstreamError(e);
+    if (friendly) throw friendly;
+    throw e || lastError;
+  }
+}
+
 async function preparePlayback(vid, quality, opts = {}) {
   const id = String(vid || '');
   if (!isAppVid(id)) throw new Error('无效的 App 分集编号');
-  const { HgStream, AppSource } = requireSdk();
   const q = ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
   const allowBvc2 = !!opts.allowBvc2;
-  let filePath;
-  try {
-    filePath = await HgStream.ensureDecrypted(id, q, { allowBvc2 });
-  } catch (e) {
-    if (e && e.code === AppSource.ERR_BVC2_ONLY) {
-      const err = new Error('本集仅提供 ByteVC2（H.266/VVC）片源，当前播放器无法解码；可下载后使用支持 VVC 的播放器观看');
-      err.code = 'BVC2_ONLY';
-      throw err;
-    }
-    throw e;
-  }
+  const filePath = await resolvePlayableFile(id, q, allowBvc2);
   const probe = probeMp4(filePath);
   const duration = probe.duration || Number(opts.durationHint) || 0;
   const width = probe.width || (q === '1080p' ? 1920 : q === '720p' ? 1280 : q === '480p' ? 854 : 640);
@@ -328,9 +385,13 @@ async function preparePlayback(vid, quality, opts = {}) {
 async function prewarm(vid, quality) {
   if (!isAppVid(vid)) return false;
   const q = ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
-  const { HgStream } = requireSdk();
-  await HgStream.ensureDecrypted(String(vid), q, { allowBvc2: false });
-  return true;
+  try {
+    await resolvePlayableFile(String(vid), q, false);
+    return true;
+  } catch (e) {
+    // 空响应/限流时直接放弃预热，避免失败重试放大上游压力
+    return false;
+  }
 }
 
 /** 预加载某部剧指定集：先取分集（会写入内存缓存）再预解密首集/指定集。 */

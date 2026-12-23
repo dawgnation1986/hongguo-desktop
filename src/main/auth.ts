@@ -26,13 +26,15 @@ function sameProfile(a, b) {
 }
 
 class AuthManager {
-  constructor({ api, store, bridge, log = () => {}, getParentWindow = () => null, onUpdate = () => {} }) {
+  constructor({ api, store, bridge, log = () => {}, getParentWindow = () => null, onUpdate = () => {}, onLoginSuccess = () => {}, onLogout = () => {} }) {
     this.api = api;
     this.store = store;
     this.bridge = bridge;
     this.log = log;
     this.getParentWindow = getParentWindow;
     this.onUpdate = onUpdate;
+    this.onLoginSuccess = onLoginSuccess;
+    this.onLogout = onLogout;
     this.loginWin = null;
     this._ensurePromise = null;
     this.pollTimer = null;
@@ -126,6 +128,11 @@ class AuthManager {
       };
       this.store.setProfile(profile);
       this._emitProfile(profile);
+      try {
+        Promise.resolve(this.onLoginSuccess(profile)).catch((err) => this.log('[auth] cloud session hook failed: ' + ((err && err.message) || err)));
+      } catch (err) {
+        this.log('[auth] cloud session hook failed: ' + ((err && err.message) || err));
+      }
       this.log(`[auth] login success: ${profile.nickname} (${profile.userId}), cookies=${cookies.length}`);
       const win = this.loginWin;
       this.loginWin = null;
@@ -518,6 +525,11 @@ class AuthManager {
     } catch (_) {}
     this.store.setProfile(null);
     try { this.store.clearAccountCache(); } catch (_) {}
+    try {
+      Promise.resolve(this.onLogout()).catch((err) => this.log('[auth] cloud logout hook failed: ' + ((err && err.message) || err)));
+    } catch (err) {
+      this.log('[auth] cloud logout hook failed: ' + ((err && err.message) || err));
+    }
     this._emitProfile(null);
     try {
       this.bridge.reset();

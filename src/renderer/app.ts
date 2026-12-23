@@ -120,6 +120,9 @@
 
   function friendlyPlayError(err) {
     const m = (err && err.message) || String(err || '');
+    if (/上游播放接口连续|已暂停请求|PLAYBACK_CIRCUIT_OPEN/.test(m)) {
+      return '上游本次没有返回片源（空响应），已自动更换线路；请点击“重试”';
+    }
     if (/protected_playback_unavailable|protected_playback|HTTP 40[13]|401|403/.test(m)) {
       return '该集暂不可播放（可能需要登录或在官方 App 观看）';
     }
@@ -205,6 +208,60 @@
     return !!(p && (p.nickname || p.userId));
   }
 
+  function applyCloudStatus(st) {
+    const next = st && typeof st === 'object' ? st : {};
+    state.cloud = {
+      ...state.cloud,
+      signedIn: !!next.signedIn,
+      syncEnabled: !!next.syncEnabled,
+      progress: next.progress ? { ...state.cloud.progress, ...next.progress } : state.cloud.progress,
+      error: next.error || '',
+      busy: false,
+    };
+    if (state.page === 'me') renderMe();
+  }
+
+  async function refreshCloudStatus() {
+    if (!isLoggedIn()) {
+      applyCloudStatus({ signedIn: false, syncEnabled: false });
+      return state.cloud;
+    }
+    try {
+      const st = await window.hongguo.cloud.status();
+      applyCloudStatus(st);
+      return state.cloud;
+    } catch (e) {
+      state.cloud = { ...state.cloud, signedIn: false, error: (e && e.message) || '云端会话不可用', busy: false };
+      return state.cloud;
+    }
+  }
+
+  function firstVideoIdFor(sid) {
+    const detail = state.currentDetail && String(state.currentDetail.series && state.currentDetail.series.series_id) === String(sid)
+      ? state.currentDetail : null;
+    const eps = (detail && detail.episodes) || [];
+    return eps[0] && eps[0].item_id ? String(eps[0].item_id) : '';
+  }
+
+  async function syncCloudWrite(label, task) {
+    if (!isLoggedIn()) return null;
+    try {
+      const res = await task();
+      if (res && res.needLogin) {
+        state.cloud.signedIn = false;
+        showToast(`已保存到本机，云端${label}需要重新登录账号`, 'info');
+        return res;
+      }
+      if (res && res.success === false && res.error) {
+        showToast(`已保存到本机，云端${label}未确认：${res.error}`, 'info');
+      }
+      return res;
+    } catch (e) {
+      showToast(`已保存到本机，云端${label}失败：${(e && e.message) || '请稍后重试'}`, 'info');
+      return null;
+    }
+  }
+
   const state = {
     page: '',
     params: {},
@@ -242,6 +299,13 @@
     stats: { days: {}, total: 0 },
     downloads: [],
     profile: null,
+    cloud: {
+      signedIn: false,
+      syncEnabled: false,
+      progress: { pending: 0, uploading: false, lastUpload: null },
+      error: '',
+      busy: false,
+    },
     homeChannel: 'recommend',
     homeCatPage: 1,
     homeCatCache: new Map(),
@@ -334,7 +398,8 @@
   function showToast(message, type = 'info') {
     const root = $('#toast-root');
     const life = type === 'error' ? 4200 : 3000;
-    const key = `${type}:${message}`;
+    const dedupeMessage = String(message).replace(/\d+\s*秒/g, 'N秒');
+    const key = `${type}:${dedupeMessage}`;
     const existing = Array.from(root.children).find((n) => n.dataset.toastKey === key);
     if (existing) {
       clearTimeout(existing._hideTimer);
@@ -1433,6 +1498,9 @@
         showToast('已加入我的片单', 'success');
       }
       updateShortsFavButtons(sid);
+      if (isLoggedIn()) {
+        syncCloudWrite('收藏', () => window.hongguo.cloud.setFavorite(sid, !exists));
+      }
     } catch (e) {
       showToast((e && e.message) || '收藏操作失败', 'error');
     }
@@ -1497,6 +1565,9 @@
       state.personalized = null;
       updateLikeButtons(sid);
       showToast(exists ? '已取消点赞' : '已点赞，会用于为你推荐', exists ? 'info' : 'success');
+      if (isLoggedIn()) {
+        syncCloudWrite('点赞', () => window.hongguo.cloud.setLike({ seriesId: sid, videoId: firstVideoIdFor(sid), liked: !exists }));
+      }
       if (state.page === 'favorites') renderFavorites();
     } catch (e) {
       showToast((e && e.message) || '点赞操作失败', 'error');
@@ -2357,13 +2428,13 @@
           </div>
           <button class="login-submit" id="login-submit-btn" type="button" data-action="login-submit" ${lm.busySubmit ? 'disabled' : ''}>${lm.busySubmit ? '登录中…' : '登录'}</button>
           ${loginMessageHTML(lm)}
-          <p class="login-agree">登录即代表同意用户协议和隐私政策，账号数据仅作只读同步</p>
+          <p class="login-agree">登录即代表同意用户协议和隐私政策，收藏、点赞、关注与观看进度会同步到红果账号</p>
         </div>
         <div class="login-panel ${lm.tab === 'qr' ? 'active' : ''}" data-panel="qr">
           <div class="login-qr-panel" id="login-qr-panel">${loginQrInnerHTML(lm)}</div>
           <div class="login-qr-tip">使用红果短剧 App 扫一扫，在手机上确认后自动登录</div>
           ${loginMessageHTML(lm)}
-          <p class="login-agree">登录即代表同意用户协议和隐私政策，账号数据仅作只读同步</p>
+          <p class="login-agree">登录即代表同意用户协议和隐私政策，收藏、点赞、关注与观看进度会同步到红果账号</p>
         </div>
       </div>
     </div>`;
@@ -2709,7 +2780,9 @@
     renderAccountSlot();
     if (nowLogged && (!prevLogged || (prevId && nextId && prevId !== nextId))) {
       setTimeout(() => { syncAccountSnapshot(false, { silent: true }); }, 80);
+      setTimeout(() => { refreshCloudStatus(); }, 300);
     }
+    if (!nowLogged) state.cloud = { ...state.cloud, signedIn: false, syncEnabled: false, busy: false };
     if (state.loginModal && nowLogged) {
       closeModal();
       if (options.notify !== false) showToast(`登录成功：${(next && next.nickname) || '已登录'}`, 'success');
@@ -2899,6 +2972,9 @@
       }
       state.personalized = null;
       updateFavoriteButtons(sid);
+      if (isLoggedIn()) {
+        syncCloudWrite('收藏', () => window.hongguo.cloud.setFavorite(sid, !exists));
+      }
       if (state.page === 'favorites') renderFavorites();
     } catch (e) {
       showToast((e && e.message) || '收藏操作失败', 'error');
@@ -3405,6 +3481,28 @@
     setView(discoverShellHTML(tab, body));
   }
 
+  function updateCloudSyncUI() {
+    const syncOn = !!(state.cloud.signedIn && state.cloud.syncEnabled);
+    const btn = $('[data-action="cloud-toggle-sync"]');
+    if (btn) {
+      btn.classList.toggle('active', syncOn);
+      const label = btn.querySelector('[data-cloud-sync-label]');
+      if (label) label.textContent = syncOn ? '云端进度：已开启' : '开启云端进度同步';
+    }
+    const prog = $('[data-cloud-progress-text]');
+    if (prog) {
+      prog.textContent = state.cloud.progress.uploading
+        ? '正在回传观看进度…'
+        : state.cloud.progress.pending > 0
+          ? `${state.cloud.progress.pending} 条进度待回传`
+          : syncOn ? '云端进度同步已开启' : '云端进度同步未开启';
+    }
+    const chip = $('#cloud-sync-chip');
+    if (chip) chip.lastChild.textContent = state.cloud.progress.uploading ? '同步中' : syncOn ? '云端双向同步' : '账号云端未开启';
+    const uploadBtn = $('[data-action="cloud-upload-history"]');
+    if (uploadBtn) uploadBtn.disabled = !syncOn;
+  }
+
   function renderMe() {
     const p = state.profile;
     const logged = isLoggedIn();
@@ -3422,12 +3520,23 @@
     const anyLoading = accKinds.some((k) => accSlots[k].loading);
     const allAccLoaded = accKinds.every((k) => accSlots[k].loaded);
     const anyAccError = accKinds.some((k) => !!accSlots[k].error);
+    const cloudOn = !!state.cloud.signedIn;
+    const cloudSyncOn = cloudOn && !!state.cloud.syncEnabled;
+    const cloudProgressText = state.cloud.progress.uploading
+      ? '正在回传观看进度…'
+      : state.cloud.progress.pending > 0
+        ? `${state.cloud.progress.pending} 条进度待回传`
+        : cloudSyncOn
+          ? '云端进度同步已开启'
+          : cloudOn
+            ? '云端进度同步未开启'
+            : '登录后建立账号云端会话';
     const accSummary = !logged
       ? '登录后读取红果账号的收藏、喜欢与观看历史'
       : anyAccError && !allAccLoaded
         ? '部分账号数据读取失败，可点开重试或重新登录'
         : allAccLoaded
-          ? `${state.accountSyncOffline ? '当前显示上次缓存的账号数据' : '收藏、喜欢与观看历史已从官网账号同步'}${state.accountSyncAt ? ` · ${new Date(state.accountSyncAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : ''}`
+          ? `${state.accountSyncOffline ? '当前显示上次缓存的账号数据' : '收藏、喜欢、关注与观看进度已与红果账号双向同步'}${state.accountSyncAt ? ` · ${new Date(state.accountSyncAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : ''}`
           : '正在同步官网账号数据…';
 
     const accCard = (target, icon, title, slot) => {
@@ -3527,12 +3636,13 @@
               <span class="me-badge${logged ? ' on' : ' guest'}">${logged ? `${ICON('check')}<span>已登录</span>` : '<span>未登录</span>'}</span>
             </div>
             <div class="me-handle">${logged ? '红果账号' : '登录红果账号，同步收藏、喜欢与观看历史'}</div>
-            <div class="me-sub">${logged ? '账号数据只读同步；本机播放记录、片单与下载单独保存在本机。' : '未登录时，观看记录、片单与下载都保存在本机。'}</div>
+            <div class="me-sub">${logged ? '收藏、点赞、关注与观看进度会同步到红果账号，本机同时保留一份数据。' : '未登录时，观看记录、片单与下载都保存在本机。'}</div>
           </div>
           <div class="me-actions">
             ${
               logged
-                ? `<button class="btn ghost" type="button" data-action="me-refresh-account" ${anyLoading ? 'disabled' : ''}>${ICON('refresh')}<span>${anyLoading ? '同步中…' : '刷新账号数据'}</span></button>
+                ? `<button class="btn ghost cloud-sync-btn${cloudSyncOn ? ' active' : ''}" type="button" data-action="cloud-toggle-sync" ${state.cloud.busy ? 'disabled' : ''}>${ICON(cloudSyncOn ? 'check' : 'refresh')}<span data-cloud-sync-label>${cloudSyncOn ? '云端进度：已开启' : '开启云端进度同步'}</span></button>
+                   <button class="btn ghost" type="button" data-action="me-refresh-account" ${anyLoading ? 'disabled' : ''}>${ICON('refresh')}<span>${anyLoading ? '同步中…' : '刷新账号数据'}</span></button>
                    <button class="btn ghost" type="button" data-action="auth-logout">${ICON('logout')}<span>退出登录</span></button>`
                 : `<button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>登录账号</span></button>`
             }
@@ -3556,7 +3666,7 @@
             <h2>红果账号</h2>
             <span class="section-sub">${esc(accSummary)}</span>
           </div>
-          ${logged ? `<span class="me-sync-chip${anyLoading ? ' syncing' : ''}"><i></i>${anyLoading ? '同步中' : state.accountSyncOffline ? '离线缓存' : '官网只读同步'}</span>` : ''}
+          ${logged ? `<span id="cloud-sync-chip" class="me-sync-chip${anyLoading || state.cloud.progress.uploading ? ' syncing' : ''}"><i></i>${anyLoading || state.cloud.progress.uploading ? '同步中' : state.accountSyncOffline ? '离线缓存' : cloudSyncOn ? '云端双向同步' : '账号云端未开启'}</span>` : ''}
         </div>
         ${
           logged
@@ -3564,14 +3674,18 @@
                 ${accCard('favorites', 'star', '账号收藏', favAcc)}
                 ${accCard('likes', 'heart', '账号喜欢', likeAcc)}
                 ${accCard('history', 'history', '账号观看历史', hisAcc)}
-              </div>`
-            : `<div class="me-login-card">
+              </div>
+              <div class="me-cloud-bar">
+                <span class="me-cloud-bar-text">${ICON('refresh')}<span data-cloud-progress-text>${esc(cloudProgressText)}</span></span>
+                <button class="btn small ghost" type="button" data-action="cloud-upload-history" ${!cloudSyncOn ? 'disabled' : ''}>${ICON('arrowup')}<span>补传本机历史</span></button>
+              </div>
+            ` : `<div class="me-login-card">
                 <span class="me-login-art">
                   <span>${ICON('star')}</span><span>${ICON('heart')}</span><span>${ICON('history')}</span>
                 </span>
                 <div class="me-login-text">
                   <b>登录后查看你的红果收藏、喜欢与观看历史</b>
-                  <span>使用手机验证码或红果 App 扫码登录，账号数据只读同步，不会修改官网内容。</span>
+                  <span>使用手机验证码或红果 App 扫码登录，收藏、点赞、关注与观看进度可直接同步到红果账号。</span>
                 </div>
                 <button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>登录账号</span></button>
               </div>`
@@ -4050,7 +4164,7 @@
           <button class="pill ${tab === 'local' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="local">本机片单 (${localList.length})</button>
           <button class="pill ${tab === 'local-likes' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="local-likes">本机点赞 (${localLikes.length})</button>
         </div>
-        ${logged ? '<div class="account-source-note">红果账号收藏与喜欢为官网只读同步；本机片单与本机点赞保存在此电脑，并用于个性化推荐。</div>' : '<div class="account-source-note">本机片单与本机点赞保存在此电脑，并用于个性化推荐。</div>'}`;
+        ${logged ? '<div class="account-source-note">红果账号收藏、喜欢、关注与观看进度支持双向同步；本机片单与本机记录同时保留在此电脑。</div>' : '<div class="account-source-note">本机片单与本机点赞保存在此电脑，并用于个性化推荐。</div>'}`;
 
     if (tab === 'account-favorites' || tab === 'account-likes') {
       const kind = tab === 'account-likes' ? 'likes' : 'favorites';
@@ -4568,7 +4682,7 @@
     // 侧栏选集 / 评论点击
     els.psContent.addEventListener('click', (e) => {
       const btn = e.target.closest(
-        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-comments-scope"], [data-action="player-episodes-refresh"], [data-action="player-open-detail"]'
+        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-comments-scope"], [data-action="player-comment-send"], [data-action="player-episodes-refresh"], [data-action="player-open-detail"]'
       );
       if (!btn || !state.player) return;
       const p = state.player;
@@ -4596,6 +4710,10 @@
       }
       if (btn.dataset.action === 'player-comments-retry') {
         requestPlayerComments(p, { append: false });
+        return;
+      }
+      if (btn.dataset.action === 'player-comment-send') {
+        sendPlayerComment(p);
         return;
       }
       if (btn.dataset.action === 'player-range') {
@@ -4773,14 +4891,16 @@
     if (!meta || token !== p.loadToken || state.page !== 'player') return;
     p.meta = meta;
     if (state.settings.preloadNext !== false) {
-      const freeCount = freeCountFor(p.series, p.episodes);
       const nextEp = p.episodes[p.index + 1];
       if (nextEp && nextEp.item_id) {
-        window.hongguo.stream.prewarm({ itemId: nextEp.item_id, definition: p.definition }).catch(() => {});
-        const next2 = p.episodes[p.index + 2];
-        if (state.settings.preloadNext && next2 && next2.item_id && p.index + 3 <= freeCount) {
-          window.hongguo.stream.prewarm({ itemId: next2.item_id, definition: p.definition }).catch(() => {});
-        }
+        // 开播后只预取下一集：减少上游取流并发，避免空响应连坐
+        if (p.prewarmTimer) clearTimeout(p.prewarmTimer);
+        const prewarmIndex = p.index;
+        p.prewarmTimer = setTimeout(() => {
+          p.prewarmTimer = null;
+          if (state.page !== 'player' || state.player !== p || p.index !== prewarmIndex || token !== p.loadToken) return;
+          window.hongguo.stream.prewarm({ itemId: nextEp.item_id, definition: p.definition }).catch(() => {});
+        }, 1200);
       }
     }
     p.startTime = 0;
@@ -4936,6 +5056,10 @@
   function switchEpisode(index, { startTime = 0, autoplay = true, definition } = {}) {
     const p = state.player;
     if (!p) return;
+    if (p.prewarmTimer) {
+      clearTimeout(p.prewarmTimer);
+      p.prewarmTimer = null;
+    }
     if (index < 0 || index >= p.episodes.length) return;
     saveHistoryProgress(true);
     p.index = index;
@@ -5024,6 +5148,45 @@
       });
   }
 
+  async function sendPlayerComment(p) {
+    const input = $('#player-comment-input');
+    const text = String((input && input.value) || '').trim();
+    if (!text) {
+      showToast('请输入评论内容', 'info');
+      return;
+    }
+    if (!isLoggedIn()) {
+      showToast('请先登录红果账号后再发表评论', 'info');
+      return;
+    }
+    const ep = p.episodes[p.index] || {};
+    if (!ep.item_id) {
+      showToast('当前分集标识缺失，暂时无法发表评论', 'info');
+      return;
+    }
+    const btn = $('[data-action="player-comment-send"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await window.hongguo.cloud.publishInteraction({
+        kind: 'comments',
+        seriesId: String(p.series.series_id || ''),
+        videoId: String(ep.item_id),
+        text,
+      });
+      if (res && res.needLogin) {
+        showToast('账号云端会话未就绪，请重新登录后再试', 'info');
+        return;
+      }
+      if (!res || res.success === false) throw new Error((res && res.error) || '评论发送失败');
+      showToast(res.message || '评论已发送', 'success');
+      p.comments = null;
+      if (p.sideTab === 'comments') renderSidePanel();
+    } catch (e) {
+      showToast((e && e.message) || '评论发送失败', 'error');
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function renderSidePanel() {
     const p = state.player;
     if (!p) return;
@@ -5104,6 +5267,10 @@
           <button class="side-scope-tab ${scope === 'episode' ? 'active' : ''}" type="button" data-action="player-comments-scope" data-scope="episode">本集评论</button>
         </div>
         ${c.loaded && !c.loading && !c.error ? `<span class="side-comments-count">共 ${esc(String(c.total || c.items.length))} 条</span>` : ''}
+      </div>
+      <div class="side-comment-compose">
+        <textarea id="player-comment-input" maxlength="500" rows="2" placeholder="${scope === 'episode' ? '说说这一集…' : '说说这部剧…'}（发表后会同步到红果账号）"></textarea>
+        <button class="btn small primary" type="button" data-action="player-comment-send">${ICON('comment')}<span>发送</span></button>
       </div>`;
       let bodyHTML;
       if (c.loading && !c.items.length) {
@@ -5204,9 +5371,30 @@
         state.history = list;
       })
       .catch(() => {});
+    if (state.cloud.signedIn && state.cloud.syncEnabled) {
+      const cloudNow = Date.now();
+      if (force || cloudNow - (p.lastCloudReport || 0) >= 10000) {
+        p.lastCloudReport = cloudNow;
+        window.hongguo.cloud
+          .reportProgress({
+            seriesId: p.series.series_id,
+            seriesTitle: p.series.name,
+            index: p.index + 1,
+            seconds: Math.min(t, d),
+            duration: d,
+            episodeCount: p.episodes.length,
+            currentVid: ep.item_id,
+          })
+          .catch(() => {});
+      }
+    }
   }
 
   function leavePlayer() {
+    if (state.player && state.player.prewarmTimer) {
+      clearTimeout(state.player.prewarmTimer);
+      state.player.prewarmTimer = null;
+    }
     if (document.fullscreenElement) {
       try { document.exitFullscreen().catch(() => {}); } catch (_) {}
     }
@@ -5650,6 +5838,9 @@
         try {
           state.follows = await window.hongguo.follows.toggle(creator);
           showToast(was ? '已取消关注' : '已关注，可在「我的主页 - 我的关注」查看', was ? 'info' : 'success');
+          if (isLoggedIn()) {
+            syncCloudWrite('关注', () => window.hongguo.cloud.setFollow({ userId: creator.user_id, following: !was }));
+          }
           renderCreatorContent(true);
         } catch (e) {
           showToast((e && e.message) || '关注操作失败', 'error');
@@ -5686,13 +5877,60 @@
           try {
             state.follows = await window.hongguo.follows.toggle(f);
             showToast('已取消关注', 'info');
+            if (isLoggedIn()) {
+              syncCloudWrite('关注', () => window.hongguo.cloud.setFollow({ userId: f.user_id, following: false }));
+            }
             if (state.page === 'me') renderMe();
             if (state.page === 'creator') renderCreatorContent(true);
           } catch (e) {
             showToast((e && e.message) || '操作失败', 'error');
           }
         }
+      } else if (action === 'cloud-toggle-sync') {
+        if (!isLoggedIn() || state.cloud.busy) return;
+        state.cloud.busy = true;
+        updateCloudSyncUI();
+        try {
+          const next = await window.hongguo.cloud.setProgressSync(!state.cloud.syncEnabled);
+          applyCloudStatus(next);
+          showToast(next.syncEnabled ? '已开启云端观看进度同步' : '已关闭云端观看进度同步', next.syncEnabled ? 'success' : 'info');
+          if (next.syncEnabled) {
+            window.hongguo.cloud.uploadLocalHistory()
+              .then((r) => {
+                if (r && r.uploaded > 0) showToast(`已补传 ${r.uploaded} 条本机观看历史`, 'success');
+              })
+              .catch(() => {});
+          }
+        } catch (e) {
+          state.cloud.busy = false;
+          updateCloudSyncUI();
+          showToast((e && e.message) || '云端同步设置失败', 'error');
+        }
+      } else if (action === 'cloud-upload-history') {
+        if (!isLoggedIn()) return;
+        const btn = el;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const r = await window.hongguo.cloud.uploadLocalHistory();
+          const uploaded = Number(r && r.uploaded) || 0;
+          const skipped = Number(r && r.skipped) || 0;
+          if (uploaded > 0) {
+            showToast(`已补传 ${uploaded} 条本机历史到云端${skipped ? `，跳过 ${skipped} 条已是最新` : ''}`, 'success');
+            for (const kind of ['history']) {
+              const slot = state.accountLib[kind];
+              if (slot) { slot.loaded = false; slot.error = ''; }
+            }
+          } else {
+            showToast(skipped ? `云端已是最新，无需补传（跳过 ${skipped} 条）` : '没有可补传的本机观看历史', 'info');
+          }
+        } catch (e) {
+          showToast((e && e.message) || '补传本机历史失败', 'error');
+        } finally {
+          updateCloudSyncUI();
+        }
       } else if (action === 'me-refresh-account') {
+        refreshCloudStatus();
         for (const kind of ['favorites', 'likes', 'history']) {
           const slot = state.accountLib[kind];
           if (slot) { slot.loading = true; slot.error = ''; }
@@ -6021,6 +6259,19 @@
     window.hongguo.auth.onUpdate((profile) => {
       applyAuthProfile(profile, { notify: true });
     });
+    window.hongguo.cloud.onUpdate((st) => {
+      applyCloudStatus(st);
+    });
+    window.hongguo.cloud.onProgress((progress) => {
+      if (!progress) return;
+      state.cloud.progress = {
+        pending: Number(progress.pending) || 0,
+        uploading: !!progress.uploading,
+        lastUpload: progress.lastUpload || state.cloud.progress.lastUpload,
+      };
+      if (progress.enabled !== undefined) state.cloud.syncEnabled = !!progress.enabled;
+      if (state.page === 'me') updateCloudSyncUI();
+    });
   }
 
   /* ---------------- 启动 ---------------- */
@@ -6060,7 +6311,7 @@
     bindGlobalEvents();
 
     try {
-      const [settings, history, downloads, info, profile, favorites, likes, follows, stats] = await Promise.all([
+      const [settings, history, downloads, info, profile, favorites, likes, follows, stats, cloudStatus] = await Promise.all([
         window.hongguo.settings.get(),
         window.hongguo.history.get(),
         window.hongguo.downloads.list(),
@@ -6070,12 +6321,22 @@
         window.hongguo.likes.get().catch(() => []),
         window.hongguo.follows.get().catch(() => []),
         window.hongguo.stats.get().catch(() => ({ days: {}, total: 0 })),
+        window.hongguo.cloud.status().catch(() => null),
       ]);
       state.settings = { ...state.settings, ...(settings || {}) };
       state.history = history || [];
       state.downloads = downloads || [];
       state.appInfo = { ...state.appInfo, ...(info || {}) };
       state.profile = profile || null;
+      if (cloudStatus) {
+        state.cloud = {
+          ...state.cloud,
+          signedIn: !!cloudStatus.signedIn,
+          syncEnabled: !!cloudStatus.syncEnabled,
+          progress: cloudStatus.progress ? { ...state.cloud.progress, ...cloudStatus.progress } : state.cloud.progress,
+          error: cloudStatus.error || '',
+        };
+      }
       if (isLoggedIn()) {
         state.favoritesTab = 'account-favorites';
         state.historyTab = 'account-history';
