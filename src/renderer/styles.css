@@ -6962,6 +6962,14 @@ body[data-theme="card"] .me-recent-bar {
   100% { transform: scale(1); }
 }
 
+.btn .ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.btn.like-btn {
+  flex: 0 0 auto;
+}
 .btn.like-btn.active {
   background: rgba(255, 53, 93, 0.16);
   border-color: rgba(255, 53, 93, 0.45);

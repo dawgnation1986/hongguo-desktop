@@ -2824,7 +2824,7 @@
                   ? `<button class="btn ghost lg" data-action="detail-play" data-ep-index="0">${ICON('film')}<span>从第 1 集开始</span></button>`
                   : ''
               }
-              <button class="btn ghost lg like-btn ${isLiked ? 'active' : ''}" data-action="toggle-like" data-series-id="${esc(s.series_id)}"><span class="ico" data-icon="heart"></span><span>${isLiked ? '已点赞' : '点赞'}</span></button>
+              <button class="btn ghost lg like-btn ${isLiked ? 'active' : ''}" data-action="toggle-like" data-series-id="${esc(s.series_id)}"><span class="ico">${ICON('heart')}</span><span>${isLiked ? '已点赞' : '点赞'}</span></button>
               <button class="btn ghost lg fav-btn ${isFav ? 'active' : ''}" data-action="toggle-fav" data-series-id="${esc(s.series_id)}">${ICON(isFav ? 'check' : 'star')}<span>${isFav ? '已收藏' : '收藏'}</span></button>
             </div>
             <div class="detail-facts">
