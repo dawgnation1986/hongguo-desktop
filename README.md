@@ -10,7 +10,7 @@
 > 非官方客户端，仅供个人学习研究使用；接口与内容版权归原平台所有。
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 
-## 功能（v1.8.0）
+## 功能（v1.8.1）
 
 - **TypeScript 源码与 Node.js 构建**：主进程与渲染层源码均为 `src/**/*.ts`，通过 `tsc` 编译到 `build/`，Electron 入口为 `build/main/main.js`；`npm run build` 由 `tsc` 编译并内联复制静态渲染文件，GitHub 语言统计以 TypeScript 为主（`vendor/hg` 与解密 Worker 标记为 vendored）
 - **抖音式沉浸刷剧（启动默认页）**：
@@ -104,7 +104,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.8.0-win-x64.zip`
+1. 解压 `dist/HongGuoDesktop-1.8.1-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -163,7 +163,7 @@ npm install                 # 运行依赖 heic-convert；devDependencies：type
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.8.0-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.8.1-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -231,6 +231,12 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.8.1（2026-12-23）
+
+- 主程序 `HongGuoDesktop.exe` 增加本地 Authenticode 代码签名，发布者名称显示为 `HongGuo Desktop`（证书主体 `CN=HongGuo Desktop, O=HongGuo Desktop, C=CN`）
+- 压缩包附 `HongGuoDesktop-CodeSigning.cer` 与 `Install-Cert-And-Start.bat`：首次运行脚本会把证书安装到当前用户的受信任根证书与受信任发布者、解除下载文件锁定并启动客户端，之后本机不再提示“未知发布者”
+- 说明：这是本地自签名证书，仅在安装并信任证书的电脑生效；公共 CA / EV 代码签名证书仍需另外实名申请
 
 ### v1.8.0（2026-12-23）
 
