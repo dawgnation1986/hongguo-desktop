@@ -1,3 +1,4 @@
+// @ts-nocheck
 'use strict';
 
 const fs = require('fs');
@@ -194,7 +195,12 @@ function registerIpc() {
   handle('api:suggest', (query) => officialBridge.suggest(query));
 
   handle('auth:getProfile', () => store.getProfile());
-  handle('auth:login', () => auth.login());
+  handle('auth:login', () => auth.startQr());
+  handle('auth:startQr', (options) => auth.startQr(options || {}));
+  handle('auth:qrStatus', () => auth.qrStatus());
+  handle('auth:sendCode', (phone) => auth.sendCode(phone));
+  handle('auth:submitCode', (phone, code) => auth.submitCode(phone, code));
+  handle('auth:cancelLogin', () => auth.cancelLogin());
   handle('auth:logout', () => auth.logout());
   handle('auth:refresh', () => auth.refreshProfile());
   handle('account:favorites', (options) => officialBridge.library('favorites', options || {}));

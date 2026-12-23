@@ -1,3 +1,4 @@
+// @ts-nocheck
 /* 红果短剧桌面版 - 渲染进程主逻辑（自绘 UI + 路由 + 播放器控制） */
 (function () {
   'use strict';
@@ -239,8 +240,10 @@
     pendingWatchSec: 0,
     lastWatchTick: 0,
     authBusy: false,
+    loginModal: null,
     feed: null,
     feedEntries: new Map(),
+    homeFeedLoading: false,
     cache: { detail: new Map(), episodes: new Map(), rank: new Map(), category: new Map(), search: new Map() },
     searchTotalPages: 1,
     suggestItems: [],
@@ -371,16 +374,30 @@
 
   function seriesCard(item, opts = {}) {
     const tags = (item.tags || []).slice(0, 2).map((t) => esc(t)).join(' · ');
-    return `<div class="card" data-action="open-detail" data-series-id="${esc(item.series_id)}" title="${esc(item.name)}">
+    const resume = opts.resumeDirect && opts.resume && opts.resume.series_id ? opts.resume : null;
+    const action = opts.resumeDirect ? 'favorite-resume' : 'open-detail';
+    let resumeHTML = '';
+    if (resume) {
+      const epNo = Math.max(1, Math.floor(Number(resume.item_index) || 1));
+      const pos = Math.max(0, Number(resume.progress) || 0);
+      const dur = Math.max(0, Number(resume.duration) || 0);
+      const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
+      resumeHTML = `<div class="card-resume">
+        <div class="card-resume-row"><b>第 ${epNo} 集</b><span>看到 ${fmtTime(pos)}</span></div>
+        ${dur > 0 ? `<div class="card-resume-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
+      </div>`;
+    }
+    return `<div class="card${resume ? ' resume-card' : ''}" data-action="${action}" data-series-id="${esc(item.series_id)}" title="${esc(resume ? `继续第 ${Math.max(1, Math.floor(Number(resume.item_index) || 1))} 集 ${item.name}` : item.name)}">
       <div class="card-cover">
         ${coverTag(item.cover, 'card-img', item.series_id)}
         <div class="card-shade"></div>
         <div class="card-play"><span>${ICON('play')}</span></div>
         ${item.right_text ? `<span class="card-badge">${esc(item.right_text)}</span>` : ''}
         ${opts.removeFav ? `<button class="fav-remove" data-action="fav-remove" data-series-id="${esc(item.series_id)}" title="移出片单">${ICON('close')}</button>` : ''}
+        ${resumeHTML}
       </div>
       <div class="card-title">${esc(item.name)}</div>
-      <div class="card-sub">${tags || '短剧'}</div>
+      <div class="card-sub">${tags || '短剧'}${resume ? ` · ${resume.resume_source === 'account' ? '账号进度' : '本机进度'}` : ''}</div>
     </div>`;
   }
 
@@ -609,18 +626,23 @@
     }
     const hero = feed.items[0];
     const rest = feed.items.slice(1);
-    const history = state.history.filter((h) => h.progress > 2 && h.series_cover).slice(0, 4);
+    const history = combinedHistoryEntries(8).filter((h) => h.series_cover).slice(0, 4);
+    if (isLoggedIn()) {
+      const hs = state.accountLib.history;
+      if (!hs.loaded && !hs.loading && !hs.error) setTimeout(() => loadAccountLibrary('history'), 0);
+    }
     const continueHTML = history.length
       ? `<section class="section">
           <div class="section-head"><h2>继续观看</h2><span class="section-sub">接着上次的进度</span></div>
           <div class="continue-row">${history
             .map((h) => {
               const pct = h.duration > 0 ? Math.min(100, (h.progress / h.duration) * 100) : 0;
-              return `<div class="continue-card" data-action="continue-history" data-series-id="${esc(h.series_id)}">
-                <div class="cc-cover">${coverTag(h.series_cover, 'cc-img')}</div>
+              const epNo = Math.max(1, Number(h.item_index) || 1);
+              return `<div class="continue-card" data-action="resume-latest" data-series-id="${esc(h.series_id)}" title="继续第 ${epNo} 集">
+                <div class="cc-cover">${coverTag(h.series_cover, 'cc-img')}<span class="cc-ep">第 ${epNo} 集</span></div>
                 <div class="cc-info">
                   <div class="cc-title">${esc(h.series_name)}</div>
-                  <div class="cc-sub">第 ${h.item_index} 集 · 看到 ${fmtTime(h.progress)}</div>
+                  <div class="cc-sub">看到 ${fmtTime(h.progress)}${h.duration ? ` / ${fmtTime(h.duration)}` : ''}</div>
                   <div class="cc-bar"><div class="cc-bar-in" style="width:${pct.toFixed(1)}%"></div></div>
                 </div>
                 <div class="cc-play">${ICON('play')}</div>
@@ -662,11 +684,72 @@
       ${homeTabsHTML('recommend')}
       ${heroHTML}
       ${continueHTML}
-      <section class="section">
-        <div class="section-head"><h2>为你推荐</h2><span class="section-sub">共 ${feed.items.length} 部</span></div>
-        <div class="card-grid">${rest.map(seriesCard).join('')}</div>
+      <section class="section home-feed-section">
+        <div class="section-head"><h2>为你推荐</h2><span class="section-sub" id="home-feed-count">已加载 ${feed.items.length} 部</span></div>
+        <div class="card-grid library-grid" id="home-rec-grid">${rest.map(seriesCard).join('')}</div>
+        <div class="auto-load-tip" id="home-feed-foot">${
+          feed.hasMore === false
+            ? '<span>本组推荐已加载完，可点右上角换一批</span>'
+            : `<span class="spinner small"></span><span>${state.homeFeedLoading ? '正在加载更多…' : '继续下滑自动加载'}</span>`
+        }</div>
       </section>
     </div>`);
+    setTimeout(scheduleAutoLoadCheck, 60);
+  }
+
+  async function loadMoreHomeFeed() {
+    const feed = state.feed;
+    if (!feed || state.homeFeedLoading || feed.hasMore === false) return false;
+    state.homeFeedLoading = true;
+    let ok = false;
+    const foot = $('#home-feed-foot');
+    if (foot) foot.innerHTML = '<span class="spinner small"></span><span>正在加载更多…</span>';
+    try {
+      const cursor = feed.sessionId && feed.requestId ? { sessionId: feed.sessionId, requestId: feed.requestId } : {};
+      const data = await window.hongguo.api.getFeed(10, cursor);
+      if (state.page !== 'home' || state.homeChannel !== 'recommend' || state.feed !== feed) return false;
+      const seen = new Set(feed.items.map((x) => String(x.series_id)));
+      const additions = [];
+      for (const it of data.items || []) {
+        const sid = String((it && it.series_id) || '');
+        if (!sid || seen.has(sid)) continue;
+        seen.add(sid);
+        additions.push(it);
+        state.feedEntries.set(sid, it);
+      }
+      feed.items.push(...additions);
+      feed.sessionId = data.sessionId || feed.sessionId || '';
+      feed.requestId = data.requestId || feed.requestId || '';
+      feed.hasMore = data.hasMore !== false;
+      const grid = $('#home-rec-grid');
+      if (grid && additions.length) {
+        const holder = document.createElement('div');
+        holder.innerHTML = additions.map((it) => seriesCard(it)).join('');
+        const frag = document.createDocumentFragment();
+        while (holder.firstElementChild) frag.appendChild(holder.firstElementChild);
+        grid.appendChild(frag);
+      }
+      const count = $('#home-feed-count');
+      if (count) count.textContent = `已加载 ${feed.items.length} 部`;
+      const footNow = $('#home-feed-foot');
+      if (footNow) {
+        footNow.innerHTML = feed.hasMore === false
+          ? '<span>本组推荐已加载完，可点右上角换一批</span>'
+          : '<span class="spinner small"></span><span>继续下滑自动加载</span>';
+      }
+      ok = true;
+      return additions.length > 0;
+    } catch (e) {
+      if (state.page === 'home' && state.homeChannel === 'recommend') {
+        showToast(friendlyPlayError(e) || '推荐加载失败', 'error');
+        const footNow = $('#home-feed-foot');
+        if (footNow) footNow.innerHTML = '<span>加载失败，继续下滑可重试</span>';
+      }
+      return false;
+    } finally {
+      state.homeFeedLoading = false;
+      if (ok) scheduleAutoLoadCheck();
+    }
   }
 
   /* ---------------- 沉浸刷剧（抖音式上下滑视频流） ---------------- */
@@ -1939,42 +2022,372 @@
     } else {
       root.innerHTML = `<button class="nav-item account-login" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>
         <span class="nav-ico">${ICON('user')}</span>
-        <span class="nav-label">${state.authBusy ? '等待官方登录…' : '登录账号'}</span>
+        <span class="nav-label">登录账号</span>
       </button>`;
     }
   }
 
-  async function doLogin() {
-    if (state.authBusy) return;
-    state.authBusy = true;
-    renderAccountSlot();
-    showToast('已打开官方登录窗口，请使用手机验证码或扫码登录', 'info');
-    try {
-      const res = await window.hongguo.auth.login();
-      if (res && res.error) throw new Error(res.error);
-      if (res && res.profile) {
-        const prevId = state.profile && state.profile.userId ? String(state.profile.userId) : '';
-        const nextId = res.profile.userId ? String(res.profile.userId) : '';
-        if (!prevId || prevId !== nextId) {
-          resetAccountLibrary();
-          state.favoritesTab = 'account-favorites';
-          state.historyTab = 'account-history';
+  /* ---------------- 自绘登录弹窗 ---------------- */
+
+  const LOGIN_PHONE_RE = /^1[3-9]\d{9}$/;
+
+  function loginMessageHTML(lm) {
+    if (!lm) return '';
+    if (lm.error) return `<div class="login-msg error" id="login-message">${esc(lm.error)}</div>`;
+    if (lm.info) return `<div class="login-msg info" id="login-message">${esc(lm.info)}</div>`;
+    return '<div class="login-msg" id="login-message"></div>';
+  }
+
+  function loginQrInnerHTML(lm) {
+    if (!lm || lm.qrLoading) {
+      return `<div class="login-qr-loading"><span class="spinner"></span><span>正在生成登录二维码…</span></div>`;
+    }
+    if (lm.qrError) {
+      return `<div class="login-qr-error">
+        <span class="login-qr-err-ico">${ICON('alert')}</span>
+        <span>${esc(lm.qrError)}</span>
+        <button class="login-link" type="button" data-action="login-refresh-qr">重新加载二维码</button>
+      </div>`;
+    }
+    if (!lm.qrDataUrl) {
+      return `<div class="login-qr-loading"><span class="spinner"></span><span>正在获取登录二维码…</span></div>`;
+    }
+    return `<div class="login-qr-box"><img id="login-qr-img" src="${lm.qrDataUrl}" alt="红果短剧登录二维码" draggable="false" /></div>
+      <div class="login-qr-hint" id="login-qr-hint">${esc(lm.hint || '打开红果短剧 App，在「我的」右上角找到扫一扫')}</div>
+      <button class="login-link" type="button" data-action="login-refresh-qr">刷新二维码</button>`;
+  }
+
+  function renderLoginModal() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    const root = $('#modal-root');
+    if (!root) return;
+    const sendLabel = lm.countdown > 0 ? `${lm.countdown}s 后重发` : lm.busySend ? '发送中…' : '获取验证码';
+    root.innerHTML = `<div class="modal-mask login-mask" data-action="modal-mask">
+      <div class="login-modal" role="dialog" aria-modal="true" aria-label="登录红果短剧">
+        <div class="login-head">
+          <div class="login-brand">
+            <img class="login-brand-logo" src="../../assets/icon.png" alt="" draggable="false" />
+            <div class="login-brand-copy">
+              <h2>登录红果短剧</h2>
+              <p>同步收藏、喜欢与观看记录</p>
+            </div>
+          </div>
+          <button class="login-close" type="button" data-action="login-close" title="关闭" aria-label="关闭">${ICON('close')}</button>
+        </div>
+        <div class="login-tabs" role="tablist">
+          <button class="login-tab ${lm.tab === 'sms' ? 'active' : ''}" type="button" role="tab" data-action="login-tab" data-tab="sms">验证码登录</button>
+          <button class="login-tab ${lm.tab === 'qr' ? 'active' : ''}" type="button" role="tab" data-action="login-tab" data-tab="qr">扫码登录</button>
+        </div>
+        <div class="login-panel ${lm.tab === 'sms' ? 'active' : ''}" data-panel="sms">
+          <div class="login-field">
+            <span class="login-prefix">+86</span>
+            <input id="login-phone-input" type="tel" inputmode="numeric" maxlength="11" autocomplete="off" placeholder="请输入手机号" value="${esc(lm.phone || '')}" />
+          </div>
+          <div class="login-field">
+            <input id="login-code-input" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="请输入验证码" value="${esc(lm.code || '')}" />
+            <button class="login-code-btn" id="login-send-code" type="button" data-action="login-send-code" ${lm.busySend || lm.countdown > 0 ? 'disabled' : ''}>${esc(sendLabel)}</button>
+          </div>
+          <button class="login-submit" id="login-submit-btn" type="button" data-action="login-submit" ${lm.busySubmit ? 'disabled' : ''}>${lm.busySubmit ? '登录中…' : '登录'}</button>
+          ${loginMessageHTML(lm)}
+          <p class="login-agree">登录即代表同意用户协议和隐私政策，账号数据仅作只读同步</p>
+        </div>
+        <div class="login-panel ${lm.tab === 'qr' ? 'active' : ''}" data-panel="qr">
+          <div class="login-qr-panel" id="login-qr-panel">${loginQrInnerHTML(lm)}</div>
+          <div class="login-qr-tip">使用红果短剧 App 扫一扫，在手机上确认后自动登录</div>
+          ${loginMessageHTML(lm)}
+          <p class="login-agree">登录即代表同意用户协议和隐私政策，账号数据仅作只读同步</p>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+    const phoneInput = $('#login-phone-input');
+    const codeInput = $('#login-code-input');
+    if (phoneInput && lm.tab === 'sms') {
+      setTimeout(() => {
+        try {
+          (lm.phone ? codeInput : phoneInput).focus({ preventScroll: true });
+        } catch (_) {}
+      }, 0);
+    }
+  }
+
+  function syncLoginTabDom() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    $$('.login-tab', $('#modal-root')).forEach((b) => b.classList.toggle('active', b.dataset.tab === lm.tab));
+    $$('.login-panel', $('#modal-root')).forEach((p) => p.classList.toggle('active', p.dataset.panel === lm.tab));
+    if (lm.tab === 'sms') {
+      const input = $('#login-phone-input');
+      if (input) {
+        try { (lm.phone ? $('#login-code-input') : input).focus({ preventScroll: true }); } catch (_) {}
+      }
+    }
+  }
+
+  function syncLoginQrDom() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    const box = $('#login-qr-panel');
+    if (!box) return;
+    box.innerHTML = loginQrInnerHTML(lm);
+    injectIcons(box);
+  }
+
+  function syncLoginMessageDom() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    $$('.login-msg', $('#modal-root')).forEach((node) => {
+      if (lm.error) {
+        node.textContent = lm.error;
+        node.className = 'login-msg error';
+      } else if (lm.info) {
+        node.textContent = lm.info;
+        node.className = 'login-msg info';
+      } else {
+        node.textContent = '';
+        node.className = 'login-msg';
+      }
+    });
+  }
+
+  function syncLoginButtonsDom() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    const sendBtn = $('#login-send-code');
+    if (sendBtn) {
+      sendBtn.disabled = !!(lm.busySend || lm.countdown > 0);
+      sendBtn.textContent = lm.countdown > 0 ? `${lm.countdown}s 后重发` : lm.busySend ? '发送中…' : '获取验证码';
+    }
+    const submitBtn = $('#login-submit-btn');
+    if (submitBtn) {
+      submitBtn.disabled = !!lm.busySubmit;
+      submitBtn.textContent = lm.busySubmit ? '登录中…' : '登录';
+    }
+  }
+
+  function stopLoginTimers() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    if (lm.qrPoll) {
+      clearInterval(lm.qrPoll);
+      lm.qrPoll = null;
+    }
+    if (lm.countdownTimer) {
+      clearInterval(lm.countdownTimer);
+      lm.countdownTimer = null;
+    }
+  }
+
+  function startLoginQrPoll() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    if (lm.qrPoll) clearInterval(lm.qrPoll);
+    lm.qrPoll = setInterval(async () => {
+      const cur = state.loginModal;
+      if (!cur) return;
+      try {
+        const st = await window.hongguo.auth.qrStatus();
+        if (state.loginModal !== cur) return;
+        if (!st || st.active === false) return;
+        let changed = false;
+        if (st.qrDataUrl && st.qrDataUrl !== cur.qrDataUrl) {
+          cur.qrDataUrl = st.qrDataUrl;
+          cur.qrLoading = false;
+          cur.qrError = '';
+          changed = true;
         }
-        state.profile = res.profile;
-        showToast(`登录成功：${res.profile.nickname || '已登录'}`, 'success');
-        if (state.page === 'detail') renderPage();
-        if (state.page === 'me') renderMe();
-        if (state.page === 'favorites') renderFavorites();
-        if (state.page === 'history') renderHistory();
-      } else if (res && res.cancelled) {
-        showToast('已取消登录', 'info');
+        if ((st.hint || '') !== (cur.hint || '')) {
+          cur.hint = st.hint || '';
+          changed = true;
+        }
+        if (changed) syncLoginQrDom();
+      } catch (_) {}
+    }, 1400);
+  }
+
+  async function startLoginQr(fresh = false) {
+    const lm = state.loginModal;
+    if (!lm || lm.qrBusy) return;
+    lm.qrBusy = true;
+    lm.qrLoading = true;
+    lm.qrError = '';
+    lm.qrDataUrl = '';
+    syncLoginQrDom();
+    try {
+      const res = await window.hongguo.auth.startQr({ fresh: !!fresh });
+      if (state.loginModal !== lm) return;
+      if (res && res.error) {
+        lm.qrError = res.error;
+        lm.qrLoading = false;
+      } else {
+        lm.qrDataUrl = (res && res.qrDataUrl) || '';
+        lm.hint = (res && res.hint) || '';
+        lm.qrLoading = false;
+        lm.qrError = lm.qrDataUrl ? '' : '登录二维码加载失败，请点击重新加载';
+      }
+      syncLoginQrDom();
+      if (lm.qrDataUrl) startLoginQrPoll();
+    } catch (e) {
+      if (state.loginModal === lm) {
+        lm.qrError = (e && e.message) || '登录二维码加载失败';
+        lm.qrLoading = false;
+        syncLoginQrDom();
+      }
+    } finally {
+      lm.qrBusy = false;
+    }
+  }
+
+  function startLoginCountdown() {
+    const lm = state.loginModal;
+    if (!lm) return;
+    lm.countdown = 60;
+    if (lm.countdownTimer) clearInterval(lm.countdownTimer);
+    syncLoginButtonsDom();
+    lm.countdownTimer = setInterval(() => {
+      const cur = state.loginModal;
+      if (!cur) return;
+      cur.countdown = Math.max(0, cur.countdown - 1);
+      syncLoginButtonsDom();
+      if (cur.countdown <= 0) {
+        clearInterval(cur.countdownTimer);
+        cur.countdownTimer = null;
+      }
+    }, 1000);
+  }
+
+  async function loginSendCode() {
+    const lm = state.loginModal;
+    if (!lm || lm.busySend || lm.countdown > 0) return;
+    const phone = String((lm.phone || '')).replace(/\D/g, '').slice(0, 11);
+    lm.phone = phone;
+    const phoneInput = $('#login-phone-input');
+    if (phoneInput) phoneInput.value = phone;
+    if (!LOGIN_PHONE_RE.test(phone)) {
+      lm.error = '请输入正确的 11 位手机号';
+      lm.info = '';
+      syncLoginMessageDom();
+      return;
+    }
+    lm.busySend = true;
+    lm.error = '';
+    lm.info = '';
+    syncLoginMessageDom();
+    syncLoginButtonsDom();
+    try {
+      const res = await window.hongguo.auth.sendCode(phone);
+      if (state.loginModal !== lm) return;
+      if (res && res.ok) {
+        lm.info = res.message || '验证码已发送，请查收短信';
+        lm.error = '';
+        startLoginCountdown();
+        const codeInput = $('#login-code-input');
+        if (codeInput) {
+          try { codeInput.focus({ preventScroll: true }); } catch (_) {}
+        }
+      } else {
+        lm.error = (res && res.message) || '验证码发送失败，请稍后重试';
+        lm.info = '';
+      }
+      syncLoginMessageDom();
+    } catch (e) {
+      if (state.loginModal === lm) {
+        lm.error = (e && e.message) || '验证码发送失败，请稍后重试';
+        lm.info = '';
+        syncLoginMessageDom();
+      }
+    } finally {
+      lm.busySend = false;
+      syncLoginButtonsDom();
+    }
+  }
+
+  async function loginSubmit() {
+    const lm = state.loginModal;
+    if (!lm || lm.busySubmit) return;
+    const phone = String((lm.phone || '')).replace(/\D/g, '').slice(0, 11);
+    const code = String((lm.code || '')).replace(/\D/g, '').slice(0, 8);
+    lm.phone = phone;
+    lm.code = code;
+    const phoneInput = $('#login-phone-input');
+    const codeInput = $('#login-code-input');
+    if (phoneInput) phoneInput.value = phone;
+    if (codeInput) codeInput.value = code;
+    if (!LOGIN_PHONE_RE.test(phone)) {
+      lm.error = '请输入正确的 11 位手机号';
+      lm.info = '';
+      syncLoginMessageDom();
+      return;
+    }
+    if (!/^\d{4,8}$/.test(code)) {
+      lm.error = '请输入收到的短信验证码';
+      lm.info = '';
+      syncLoginMessageDom();
+      return;
+    }
+    lm.busySubmit = true;
+    lm.error = '';
+    lm.info = '';
+    syncLoginMessageDom();
+    syncLoginButtonsDom();
+    try {
+      const res = await window.hongguo.auth.submitCode(phone, code);
+      if (state.loginModal !== lm) return;
+      if (res && res.ok) {
+        if (res.profile) {
+          applyAuthProfile(res.profile, { notify: true });
+          closeModal();
+        } else {
+          lm.info = '登录确认中，请在手机上完成验证…';
+          syncLoginMessageDom();
+        }
+      } else {
+        lm.error = (res && res.message) || '登录失败，请检查验证码后重试';
+        lm.info = '';
+        syncLoginMessageDom();
       }
     } catch (e) {
-      showToast((e && e.message) || '登录失败，请稍后重试', 'error');
+      if (state.loginModal === lm) {
+        lm.error = (e && e.message) || '登录失败，请稍后重试';
+        lm.info = '';
+        syncLoginMessageDom();
+      }
     } finally {
-      state.authBusy = false;
-      renderAccountSlot();
+      if (state.loginModal === lm) {
+        lm.busySubmit = false;
+        syncLoginButtonsDom();
+      }
     }
+  }
+
+  function openLoginModal() {
+    if (isLoggedIn()) return;
+    if (state.loginModal) return;
+    state.loginModal = {
+      tab: 'sms',
+      phone: '',
+      code: '',
+      error: '',
+      info: '',
+      busySend: false,
+      busySubmit: false,
+      countdown: 0,
+      countdownTimer: null,
+      qrBusy: false,
+      qrLoading: false,
+      qrError: '',
+      qrDataUrl: '',
+      hint: '',
+      qrPoll: null,
+    };
+    renderLoginModal();
+    // 提前准备二维码，切到扫码登录时可立即显示
+    startLoginQr(false);
+  }
+
+  function doLogin() {
+    openLoginModal();
   }
 
   function doLogout() {
@@ -2006,6 +2419,37 @@
   }
 
   /* ---------------- 详情 ---------------- */
+
+  function applyAuthProfile(profile, options = {}) {
+    const prev = state.profile;
+    const prevLogged = isLoggedIn();
+    const prevId = prev && prev.userId ? String(prev.userId) : '';
+    const next = profile || null;
+    const nextId = next && next.userId ? String(next.userId) : '';
+    const nowLogged = !!(next && (next.nickname || next.userId));
+    state.profile = next;
+    if (!nowLogged || !prevLogged || (prevId && nextId && prevId !== nextId)) {
+      resetAccountLibrary();
+      if (nowLogged) {
+        state.favoritesTab = 'account-favorites';
+        state.historyTab = 'account-history';
+      } else {
+        state.favoritesTab = 'local';
+        state.historyTab = 'local';
+      }
+    }
+    state.authBusy = false;
+    renderAccountSlot();
+    if (state.loginModal && nowLogged) {
+      closeModal();
+      if (options.notify !== false) showToast(`登录成功：${(next && next.nickname) || '已登录'}`, 'success');
+    }
+    if (state.page === 'detail') renderPage();
+    else if (state.page === 'me') renderMe();
+    else if (state.page === 'favorites') renderFavorites();
+    else if (state.page === 'history') renderHistory();
+    else if (state.page === 'home') renderHomeContent();
+  }
 
   async function renderDetail(seriesId, params = {}) {
     const token = ++state.viewToken;
@@ -2236,44 +2680,158 @@
     }
   }
 
-  async function continueHistoryEntry(seriesId) {
-    const entry = state.history.find((h) => h.series_id === seriesId);
-    if (!entry) return;
+  async function playHistoryEntry(seriesId, entry) {
+    if (!entry) return false;
     try {
       const { detail, episodes } = await getSeriesData(seriesId);
-      let idx = episodes.items.findIndex((e) => e.item_id === entry.item_id);
-      if (idx < 0) idx = Math.max(0, Math.min((entry.item_index || 1) - 1, episodes.items.length - 1));
-      await openPlayer({
-        series: detail.series,
-        episodes: episodes.items,
-        index: idx,
-        startTime: entry.progress || 0,
-        definition: entry.definition || state.settings.definition,
-        entry: state.feedEntries.get(seriesId),
-      });
-    } catch (e) {
-      showToast(friendlyPlayError(e), 'error');
-    }
-  }
-
-  async function continueAccountHistoryEntry(seriesId) {
-    const slot = state.accountLib.history;
-    const entry = (slot.items || []).find((h) => String(h.series_id) === String(seriesId));
-    if (!entry) return;
-    try {
-      const { detail, episodes } = await getSeriesData(seriesId);
-      let idx = episodes.items.findIndex((e) => String(e.item_id) === String(entry.item_id));
+      if (!episodes.items.length) {
+        showToast('该剧暂无分集信息', 'error');
+        return false;
+      }
+      let idx = episodes.items.findIndex((e) => String(e.item_id) === String(entry.item_id || ''));
       if (idx < 0) idx = Math.max(0, Math.min((Number(entry.item_index) || 1) - 1, episodes.items.length - 1));
       await openPlayer({
         series: detail.series,
         episodes: episodes.items,
         index: idx,
         startTime: Number(entry.progress) || 0,
-        definition: state.settings.definition,
+        definition: entry.definition || state.settings.definition,
         entry: state.feedEntries.get(seriesId),
       });
+      return true;
     } catch (e) {
       showToast(friendlyPlayError(e), 'error');
+      return false;
+    }
+  }
+
+  async function continueHistoryEntry(seriesId) {
+    const entry = state.history.find((h) => String(h.series_id) === String(seriesId));
+    if (!entry) return;
+    await playHistoryEntry(seriesId, entry);
+  }
+
+  async function continueAccountHistoryEntry(seriesId) {
+    const slot = state.accountLib.history;
+    const entry = (slot.items || []).find((h) => String(h.series_id) === String(seriesId));
+    if (!entry) return;
+    await playHistoryEntry(seriesId, entry);
+  }
+
+  function accountHistoryRecord(seriesId) {
+    const sid = String(seriesId || '');
+    if (!sid) return null;
+    const slot = state.accountLib.history;
+    if (!slot || !slot.loaded || slot.error) return null;
+    const hit = (slot.items || []).find((h) => String(h.series_id) === sid);
+    return hit || null;
+  }
+
+  function localHistoryRecord(seriesId) {
+    const sid = String(seriesId || '');
+    if (!sid) return null;
+    return (state.history || []).find((h) => String(h.series_id) === sid) || null;
+  }
+
+  function pickLatestResumeRecord(seriesId) {
+    const sid = String(seriesId || '');
+    const candidates = [];
+    const acc = accountHistoryRecord(sid);
+    const loc = localHistoryRecord(sid);
+    if (acc) {
+      candidates.push({
+        ...acc,
+        resume_source: 'account',
+        resume_ts: Math.max(0, Number(acc.updated_at) || 0),
+      });
+    }
+    if (loc) {
+      candidates.push({
+        ...loc,
+        resume_source: 'local',
+        resume_ts: Math.max(0, Number(loc.updated_at) || 0),
+      });
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => b.resume_ts - a.resume_ts);
+    return candidates[0];
+  }
+
+  function combinedHistoryEntries(limit = 0) {
+    const map = new Map();
+    const put = (rec, source) => {
+      if (!rec || !rec.series_id) return;
+      const sid = String(rec.series_id);
+      const item = {
+        ...rec,
+        series_id: sid,
+        resume_source: source,
+        resume_ts: Math.max(0, Number(rec.updated_at) || 0),
+      };
+      const prev = map.get(sid);
+      if (!prev || item.resume_ts >= prev.resume_ts) map.set(sid, item);
+    };
+    for (const h of state.history || []) put(h, 'local');
+    if (isLoggedIn()) {
+      const slot = state.accountLib.history;
+      if (slot && slot.loaded && !slot.error) {
+        for (const h of slot.items || []) put(h, 'account');
+      }
+    }
+    const list = Array.from(map.values()).sort((a, b) => b.resume_ts - a.resume_ts);
+    return limit > 0 ? list.slice(0, limit) : list;
+  }
+
+  async function ensureHistoryForSeries(seriesId) {
+    if (!isLoggedIn()) return;
+    const sid = String(seriesId || '');
+    if (!sid) return;
+    const slot = state.accountLib.history;
+    const waitIdle = async () => {
+      const started = Date.now();
+      while (slot.loading && Date.now() - started < 9000) {
+        await new Promise((r) => setTimeout(r, 70));
+      }
+    };
+    await waitIdle();
+    if (!slot.loaded && !slot.error) {
+      await loadAccountLibrary('history');
+      await waitIdle();
+    }
+    let extra = 0;
+    while (
+      slot.loaded &&
+      slot.hasMore &&
+      !slot.error &&
+      !slot.moreError &&
+      extra < 3 &&
+      !(slot.items || []).some((x) => String(x.series_id) === sid)
+    ) {
+      await loadAccountLibrary('history', { more: true });
+      await waitIdle();
+      extra++;
+    }
+  }
+
+  async function resumeSeriesFromLibrary(seriesId) {
+    const sid = String(seriesId || '');
+    if (!sid || state.resumeBusy === sid) return;
+    state.resumeBusy = sid;
+    try {
+      if (isLoggedIn()) {
+        const slot = state.accountLib.history;
+        const missingHere = !slot.loaded || !accountHistoryRecord(sid);
+        if (missingHere && slot.hasMore && !slot.loading && slot.loaded) showToast('正在同步上次观看进度…', 'info');
+        await ensureHistoryForSeries(sid);
+      }
+      const record = pickLatestResumeRecord(sid);
+      if (!record) {
+        navigate('detail', { seriesId: sid });
+        return;
+      }
+      await playHistoryEntry(sid, record);
+    } finally {
+      if (state.resumeBusy === sid) state.resumeBusy = '';
     }
   }
 
@@ -2584,16 +3142,17 @@
       : state.downloads.length
         ? `共 ${state.downloads.length} 个任务`
         : '暂无下载任务';
-    const recent = (state.history || []).slice(0, 3);
+    const recent = combinedHistoryEntries(3);
     const recentHTML = recent.length
       ? `<div class="me-recent-grid">${recent
           .map((h) => {
             const pct = h.duration > 0 ? Math.min(100, (h.progress / h.duration) * 100) : 0;
-            return `<button class="me-recent-card" type="button" data-action="history-play" data-series-id="${esc(h.series_id)}" title="继续播放 ${esc(h.series_name)}">
-              <span class="me-recent-cover">${coverTag(h.series_cover, 'me-recent-img')}<span class="me-recent-play">${ICON('play')}</span></span>
+            const epNo = Math.max(1, Number(h.item_index) || 1);
+            return `<button class="me-recent-card" type="button" data-action="resume-latest" data-series-id="${esc(h.series_id)}" title="继续播放 ${esc(h.series_name)}">
+              <span class="me-recent-cover">${coverTag(h.series_cover, 'me-recent-img')}<span class="me-recent-ep">第 ${epNo} 集</span><span class="me-recent-play">${ICON('play')}</span></span>
               <span class="me-recent-info">
                 <b class="me-recent-title">${esc(h.series_name)}</b>
-                <span class="me-recent-sub">第 ${h.item_index} 集 · 看到 ${fmtTime(h.progress)}</span>
+                <span class="me-recent-sub">第 ${epNo} 集 · ${h.resume_source === 'account' ? '账号进度' : '本机进度'} · 看到 ${fmtTime(h.progress)}</span>
                 <span class="me-recent-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
                 <span class="me-recent-cta"><span>继续播放</span>${ICON('chevron-right')}</span>
               </span>
@@ -2610,7 +3169,7 @@
       <div class="page-head me-page-head">
         <div>
           <h1 class="page-title">我的主页</h1>
-          <p class="page-sub">红果账号与本地观影中心</p>
+          <p class="page-sub">管理账号同步、本机片单与观看记录</p>
         </div>
       </div>
 
@@ -2627,15 +3186,15 @@
               <span class="me-name">${logged ? esc(p.nickname || '红果用户') : '本地访客'}</span>
               <span class="me-badge${logged ? ' on' : ' guest'}">${logged ? `${ICON('check')}<span>已登录</span>` : '<span>未登录</span>'}</span>
             </div>
-            <div class="me-handle">${logged ? '红果账号 · 官网数据只读同步' : '登录红果账号，同步收藏、喜欢与观看历史'}</div>
-            <div class="me-sub">${logged ? '账号收藏、喜欢与观看历史来自官网登录态；本机播放记录、片单与下载仍单独保存。' : '未登录时，观看记录、片单与下载都保存在本机。'}</div>
+            <div class="me-handle">${logged ? '红果账号' : '登录红果账号，同步收藏、喜欢与观看历史'}</div>
+            <div class="me-sub">${logged ? '账号数据只读同步；本机播放记录、片单与下载单独保存在本机。' : '未登录时，观看记录、片单与下载都保存在本机。'}</div>
           </div>
           <div class="me-actions">
             ${
               logged
                 ? `<button class="btn ghost" type="button" data-action="me-refresh-account" ${anyLoading ? 'disabled' : ''}>${ICON('refresh')}<span>${anyLoading ? '同步中…' : '刷新账号数据'}</span></button>
                    <button class="btn ghost" type="button" data-action="auth-logout">${ICON('logout')}<span>退出登录</span></button>`
-                : `<button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>${state.authBusy ? '等待官方登录…' : '登录账号'}</span></button>`
+                : `<button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>登录账号</span></button>`
             }
           </div>
         </div>
@@ -2672,9 +3231,9 @@
                 </span>
                 <div class="me-login-text">
                   <b>登录后查看你的红果收藏、喜欢与观看历史</b>
-                  <span>使用手机验证码或红果 / 抖音 App 扫码登录，账号数据只读同步，不会修改官网内容。</span>
+                  <span>使用手机验证码或红果 App 扫码登录，账号数据只读同步，不会修改官网内容。</span>
                 </div>
-                <button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>${state.authBusy ? '等待官方登录…' : '登录账号'}</span></button>
+                <button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>登录账号</span></button>
               </div>`
         }
       </section>
@@ -2714,7 +3273,7 @@
             <h2>最近观看</h2>
             ${
               state.history.length
-                ? `<button class="me-link-btn" type="button" data-action="me-open-local" data-page="history"><span>全部 ${state.history.length} 部</span>${ICON('chevron-right')}</button>`
+                ? `<button class="me-link-btn" type="button" data-action="me-open-local" data-page="history"><span>查看全部</span>${ICON('chevron-right')}</button>`
                 : '<span>本机播放进度</span>'
             }
           </div>
@@ -2775,6 +3334,42 @@
 
   /* ---------------- 红果账号收藏 / 喜欢 / 观看历史 ---------------- */
 
+  let autoLoadCheckScheduled = false;
+
+  function viewNearBottom() {
+    const v = els.view;
+    if (!v || v.classList.contains('hidden')) return false;
+    return v.scrollTop + v.clientHeight >= v.scrollHeight - 280;
+  }
+
+  function scheduleAutoLoadCheck() {
+    if (autoLoadCheckScheduled) return;
+    autoLoadCheckScheduled = true;
+    setTimeout(() => {
+      autoLoadCheckScheduled = false;
+      autoLoadOnScroll();
+    }, 90);
+  }
+
+  function autoLoadOnScroll() {
+    if (!viewNearBottom()) return;
+    if (state.page === 'home' && (state.homeChannel || 'recommend') === 'recommend') {
+      loadMoreHomeFeed();
+      return;
+    }
+    if (state.page === 'favorites' && isLoggedIn()) {
+      const kind = state.favoritesTab === 'account-likes' ? 'likes' : state.favoritesTab === 'account-favorites' ? 'favorites' : '';
+      if (!kind) return;
+      const slot = state.accountLib[kind];
+      if (slot && slot.loaded && slot.hasMore && !slot.loading && !slot.moreError) loadAccountLibrary(kind, { more: true });
+      return;
+    }
+    if (state.page === 'history' && isLoggedIn() && state.historyTab === 'account-history') {
+      const slot = state.accountLib.history;
+      if (slot && slot.loaded && slot.hasMore && !slot.loading && !slot.moreError) loadAccountLibrary('history', { more: true });
+    }
+  }
+
   function resetAccountLibrary() {
     state.accountLib = {
       favorites: newAccountSlot(),
@@ -2789,7 +3384,9 @@
     if (page === 'favorites') renderFavorites();
     else if (page === 'history') renderHistory();
     else if (page === 'me') renderMe();
+    else if (page === 'home') renderHomeContent();
     if (els.view && page === state.page) els.view.scrollTop = y;
+    scheduleAutoLoadCheck();
   }
 
   function fmtAccountTime(ms) {
@@ -2824,9 +3421,11 @@
     if (slot.moreError) {
       bits.push(`<div class="account-more-error"><span>${esc(slot.moreError)}</span><button class="btn small ghost" type="button" data-action="account-more" data-kind="${esc(kind)}">重试</button></div>`);
     } else if (slot.hasMore) {
-      bits.push(`<div class="load-more-wrap"><button class="btn ghost" type="button" data-action="account-more" data-kind="${esc(kind)}" ${slot.loading ? 'disabled' : ''}>${ICON('refresh')}<span>${slot.loading ? '正在加载…' : '加载更多'}</span></button></div>`);
+      bits.push(`<div class="auto-load-tip${slot.loading ? ' loading' : ''}" data-auto-more="${esc(kind)}">
+        <span class="spinner small"></span><span>${slot.loading ? '正在加载更多…' : '继续下滑自动加载'}</span>
+      </div>`);
     } else if (slot.items.length) {
-      bits.push('<div class="account-end-note">已显示账号中的全部内容</div>');
+      bits.push('<div class="account-end-note">已显示全部内容</div>');
     }
     if (slot.unavailable > 0) {
       bits.push(`<div class="account-end-note">另有 ${slot.unavailable} 条内容资料暂不可用</div>`);
@@ -2907,17 +3506,23 @@
     const ep = Math.max(1, Math.floor(Number(h.item_index) || 1));
     const pos = Number(h.progress) || 0;
     const time = fmtAccountTime(h.updated_at);
-    const subParts = [`第 ${ep} 集`];
-    if (pos > 0.5) subParts.push(`看到 ${fmtTime(pos)}`);
-    if (h.clamped_to_max) subParts.push('已到当前最大集数');
+    const local = localHistoryRecord(h.series_id);
+    const dur = Math.max(Number(h.duration) || 0, local ? Number(local.duration) || 0 : 0);
+    const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
+    const posText = pos > 0.5 ? `第 ${ep} 集 · 看到 ${fmtTime(pos)}${dur > 0 ? ` / ${fmtTime(dur)}` : ''}` : `第 ${ep} 集 · 从本集开头继续`;
     return `<div class="history-card account-history-card">
-      <div class="hc-cover" data-action="account-history-play" data-series-id="${esc(h.series_id)}">${coverTag(h.series_cover, 'hc-img')}<span class="hc-play">${ICON('play')}</span></div>
+      <div class="hc-cover" data-action="account-history-play" data-series-id="${esc(h.series_id)}">
+        ${coverTag(h.series_cover, 'hc-img')}
+        <span class="hc-ep">第 ${ep} 集</span>
+        <span class="hc-play">${ICON('play')}</span>
+      </div>
       <div class="hc-info">
         <div class="hc-title" title="${esc(h.series_name)}">${esc(h.series_name)}</div>
-        <div class="hc-sub">${esc(subParts.join(' · '))}${time ? ` · ${esc(time)}` : ''}</div>
+        <div class="hc-progress-text">${esc(posText)}${h.clamped_to_max ? ' · 已到当前最大集数' : ''}</div>
+        ${dur > 0 ? `<div class="hc-bar"><div class="hc-bar-in" style="width:${pct.toFixed(1)}%"></div></div>` : ''}
+        <div class="hc-meta"><span class="account-readonly-tag">红果账号</span>${time ? `<span class="hc-time">${esc(time)}</span>` : ''}</div>
         <div class="hc-actions">
-          <button class="btn small primary" data-action="account-history-play" data-series-id="${esc(h.series_id)}">${ICON('play')}<span>继续播放</span></button>
-          <span class="account-readonly-tag">官网账号</span>
+          <button class="btn small primary" data-action="account-history-play" data-series-id="${esc(h.series_id)}">${ICON('play')}<span>继续第 ${ep} 集</span></button>
         </div>
       </div>
     </div>`;
@@ -2936,20 +3541,6 @@
         </div>
         <div class="account-source-note">账号观看历史来自红果官网登录账号，仅读取展示，不会修改官网记录；本机播放进度仍按本机单独保存。</div>`
       : '';
-
-    const st = watchStatsSummary(state.stats);
-    const statsHTML = `<section class="watch-stats">
-      <div class="stats-row">
-        <div class="stat-card"><span class="stat-label">今日观看</span><strong>${fmtWatchDuration(st.todaySec)}</strong></div>
-        <div class="stat-card"><span class="stat-label">近 7 天</span><strong>${fmtWatchDuration(st.weekSec)}</strong></div>
-        <div class="stat-card"><span class="stat-label">累计观看</span><strong>${fmtWatchDuration(st.totalSec)}</strong></div>
-        <div class="stat-card"><span class="stat-label">连续观看</span><strong>${st.streak} 天</strong></div>
-      </div>
-      <div class="heat-card">
-        <div class="heat-head"><span>近 16 周观看统计</span><small>按本地时间记录，仅保存在本机</small></div>
-        <div class="heat-grid">${st.heat.map((c) => `<span class="heat-cell l${c.level}" title="${esc(c.label)}"></span>`).join('')}</div>
-      </div>
-    </section>`;
 
     if (tab === 'account-history') {
       let body = '';
@@ -2972,12 +3563,11 @@
         <div class="page-head">
           <div>
             <h1 class="page-title">观看记录</h1>
-            <p class="page-sub">${acc.loaded ? `红果官网账号同步 · 已加载 ${acc.items.length} 部${acc.hasMore ? '，可继续加载' : ''}` : '红果官网账号同步 · 读取中'}</p>
+            <p class="page-sub">${acc.loaded ? `红果账号同步 · 已加载 ${acc.items.length} 部${acc.hasMore ? '，继续下滑自动加载' : ''}` : '红果账号同步 · 读取中'}</p>
           </div>
           <button class="btn ghost" type="button" data-action="account-refresh" data-kind="history" ${acc.loading ? 'disabled' : ''}>${ICON('refresh')}<span>刷新</span></button>
         </div>
         ${tabsHTML}
-        ${statsHTML}
         ${body}
       </div>`);
       return;
@@ -2987,14 +3577,21 @@
       ? `<div class="history-grid">${list
           .map((h) => {
             const pct = h.duration > 0 ? Math.min(100, (h.progress / h.duration) * 100) : 0;
+            const epNo = Math.max(1, Number(h.item_index) || 1);
+            const updated = fmtAccountTime(h.updated_at);
             return `<div class="history-card">
-              <div class="hc-cover" data-action="history-play" data-series-id="${esc(h.series_id)}">${coverTag(h.series_cover, 'hc-img')}<span class="hc-play">${ICON('play')}</span></div>
+              <div class="hc-cover" data-action="history-play" data-series-id="${esc(h.series_id)}">
+                ${coverTag(h.series_cover, 'hc-img')}
+                <span class="hc-ep">第 ${epNo} 集</span>
+                <span class="hc-play">${ICON('play')}</span>
+              </div>
               <div class="hc-info">
                 <div class="hc-title" title="${esc(h.series_name)}">${esc(h.series_name)}</div>
-                <div class="hc-sub">第 ${h.item_index} 集 · 看到 ${fmtTime(h.progress)}${h.duration ? ' / ' + fmtTime(h.duration) : ''}</div>
+                <div class="hc-progress-text">第 ${epNo} 集 · 看到 ${fmtTime(h.progress)}${h.duration ? ` / ${fmtTime(h.duration)}` : ''}</div>
                 <div class="hc-bar"><div class="hc-bar-in" style="width:${pct.toFixed(1)}%"></div></div>
+                <div class="hc-meta">${updated ? `<span class="hc-time">${esc(updated)}</span>` : '<span class="hc-time">本机记录</span>'}</div>
                 <div class="hc-actions">
-                  <button class="btn small primary" data-action="history-play" data-series-id="${esc(h.series_id)}">${ICON('play')}<span>继续播放</span></button>
+                  <button class="btn small primary" data-action="history-play" data-series-id="${esc(h.series_id)}">${ICON('play')}<span>继续第 ${epNo} 集</span></button>
                   <button class="btn small ghost" data-action="history-remove" data-series-id="${esc(h.series_id)}">${ICON('trash')}<span>删除</span></button>
                 </div>
               </div>
@@ -3009,7 +3606,6 @@
         ${list.length ? `<button class="btn ghost" data-action="history-clear">${ICON('trash')}<span>清空记录</span></button>` : ''}
       </div>
       ${tabsHTML}
-      ${statsHTML}
       ${content}
     </div>`);
   }
@@ -3028,7 +3624,7 @@
           <button class="pill ${tab === 'account-likes' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="account-likes">账号喜欢${countLabel(likeAcc) ? ` (${countLabel(likeAcc)})` : ''}</button>
           <button class="pill ${tab === 'local' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="local">本机片单 (${localList.length})</button>
         </div>
-        <div class="account-source-note">账号收藏与喜欢来自红果官网登录账号，仅读取展示，不会修改官网数据；本机片单仍可自由收藏。</div>`
+        <div class="account-source-note">红果账号收藏与喜欢只读同步；点击卡片会直接接着上次观看的集数和进度播放。</div>`
       : '';
 
     if (tab !== 'local') {
@@ -3050,21 +3646,28 @@
         </div>`;
       } else {
         const cards = slot.items.map((f) =>
-          seriesCard({
-            series_id: f.series_id,
-            name: f.series_name,
-            cover: f.series_cover || '',
-            tags: f.tags || [],
-            right_text: f.right_text || (f.episode_cnt ? `全${f.episode_cnt}集` : ''),
-          })
+          seriesCard(
+            {
+              series_id: f.series_id,
+              name: f.series_name,
+              cover: f.series_cover || '',
+              tags: f.tags || [],
+              right_text: f.right_text || (f.episode_cnt ? `全${f.episode_cnt}集` : ''),
+            },
+            { resumeDirect: true, resume: pickLatestResumeRecord(f.series_id) }
+          )
         );
-        body = `<div class="card-grid">${cards.join('')}</div>${accountFooterHTML(kind, slot)}`;
+        body = `<div class="card-grid library-grid">${cards.join('')}</div>${accountFooterHTML(kind, slot)}`;
+      }
+      if (isLoggedIn()) {
+        const hs = state.accountLib.history;
+        if (!hs.loaded && !hs.loading && !hs.error) setTimeout(() => loadAccountLibrary('history'), 0);
       }
       setView(`<div class="page-wrap">
         <div class="page-head">
           <div>
             <h1 class="page-title">我的片单</h1>
-            <p class="page-sub">${slot.loaded ? `红果官网账号${title.slice(2)} · 已加载 ${slot.items.length} 部${slot.hasMore ? '，可继续加载' : ''}` : `红果官网账号${title.slice(2)} · 只读同步`}</p>
+            <p class="page-sub">${slot.loaded ? `红果账号${title.slice(2)} · 已加载 ${slot.items.length} 部${slot.hasMore ? '，继续下滑自动加载' : ''}` : `红果账号${title.slice(2)} · 同步中`}</p>
           </div>
           <button class="btn ghost" type="button" data-action="account-refresh" data-kind="${kind}" ${slot.loading ? 'disabled' : ''}>${ICON('refresh')}<span>刷新</span></button>
         </div>
@@ -3074,6 +3677,10 @@
       return;
     }
 
+    if (isLoggedIn()) {
+      const hs = state.accountLib.history;
+      if (!hs.loaded && !hs.loading && !hs.error) setTimeout(() => loadAccountLibrary('history'), 0);
+    }
     const cards = localList.map((f) =>
       seriesCard(
         {
@@ -3083,17 +3690,17 @@
           tags: f.tags || [],
           right_text: f.right_text || '',
         },
-        { removeFav: true }
+        { removeFav: true, resumeDirect: true, resume: pickLatestResumeRecord(f.series_id) }
       )
     );
     setView(`<div class="page-wrap">
       <div class="page-head">
-        <div><h1 class="page-title">我的片单</h1><p class="page-sub">${localList.length ? `本机共收藏 ${localList.length} 部短剧，点击即可进入详情` : '本机收藏的短剧会出现在这里'}</p></div>
+        <div><h1 class="page-title">我的片单</h1><p class="page-sub">${localList.length ? `本机共收藏 ${localList.length} 部短剧，点击卡片直接续播上次进度` : '本机收藏的短剧会出现在这里'}</p></div>
       </div>
       ${tabsHTML}
       ${
         localList.length
-          ? `<div class="card-grid">${cards.join('')}</div>`
+          ? `<div class="card-grid library-grid">${cards.join('')}</div>`
           : emptyState('star', '片单还是空的', '在剧集详情页点击“收藏”，就能在这里快速找到', '去首页看看', 'go-home')
       }
     </div>`);
@@ -4089,6 +4696,13 @@
   }
 
   function closeModal() {
+    if (state.loginModal) {
+      stopLoginTimers();
+      state.loginModal = null;
+      try {
+        window.hongguo.auth.cancelLogin().catch(() => {});
+      } catch (_) {}
+    }
     $('#modal-root').innerHTML = '';
     state.modalConfirm = null;
   }
@@ -4422,6 +5036,8 @@
         await openCardSeries(el.dataset.seriesId, 0);
       } else if (action === 'open-detail') {
         navigate('detail', { seriesId: el.dataset.seriesId });
+      } else if (action === 'favorite-resume' || action === 'resume-latest') {
+        await resumeSeriesFromLibrary(el.dataset.seriesId);
       } else if (action === 'continue-history') {
         await continueHistoryEntry(el.dataset.seriesId);
       } else if (action === 'rank-board') {
@@ -4566,13 +5182,38 @@
       if (!Number.isNaN(idx)) updateEpSummary(idx);
     });
 
+    els.view.addEventListener('scroll', scheduleAutoLoadCheck, { passive: true });
+
     // 弹窗内事件
     $('#modal-root').addEventListener('click', async (e) => {
       const el = e.target.closest('[data-action]');
       if (!el) return;
       const action = el.dataset.action;
       if (action === 'modal-mask' && e.target === el) return closeModal();
-      if (action === 'modal-close') return closeModal();
+      if (action === 'modal-close' || action === 'login-close') return closeModal();
+      if (action === 'login-tab') {
+        const lm = state.loginModal;
+        if (!lm) return;
+        const tab = el.dataset.tab === 'qr' ? 'qr' : 'sms';
+        lm.tab = tab;
+        lm.error = '';
+        lm.info = '';
+        syncLoginTabDom();
+        syncLoginMessageDom();
+        if (tab === 'qr' && !lm.qrDataUrl && !lm.qrBusy) startLoginQr(false);
+        return;
+      }
+      if (action === 'login-refresh-qr') {
+        if (state.loginModal) {
+          state.loginModal.error = '';
+          state.loginModal.info = '';
+          syncLoginMessageDom();
+        }
+        startLoginQr(true);
+        return;
+      }
+      if (action === 'login-send-code') return loginSendCode();
+      if (action === 'login-submit') return loginSubmit();
       if (action === 'settings-save') return saveSettingsFromModal();
       if (action === 'open-datadir') {
         try {
@@ -4591,6 +5232,44 @@
             showToast(err.message, 'error');
           }
         }
+      }
+    });
+
+    $('#modal-root').addEventListener('input', (e) => {
+      const lm = state.loginModal;
+      if (!lm) return;
+      if (e.target && e.target.id === 'login-phone-input') {
+        lm.phone = String(e.target.value || '').replace(/\D/g, '').slice(0, 11);
+        if (e.target.value !== lm.phone) e.target.value = lm.phone;
+        if (lm.error) {
+          lm.error = '';
+          syncLoginMessageDom();
+        }
+      } else if (e.target && e.target.id === 'login-code-input') {
+        lm.code = String(e.target.value || '').replace(/\D/g, '').slice(0, 8);
+        if (e.target.value !== lm.code) e.target.value = lm.code;
+        if (lm.error) {
+          lm.error = '';
+          syncLoginMessageDom();
+        }
+      }
+    });
+
+    $('#modal-root').addEventListener('keydown', (e) => {
+      const lm = state.loginModal;
+      if (!lm) return;
+      if (e.key === 'Enter' && lm.tab === 'sms') {
+        e.preventDefault();
+        if (e.target && e.target.id === 'login-code-input') loginSubmit();
+        else if (e.target && e.target.id === 'login-phone-input') {
+          const codeInput = $('#login-code-input');
+          if (codeInput) {
+            try { codeInput.focus({ preventScroll: true }); } catch (_) {}
+          }
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeModal();
       }
     });
 
@@ -4637,26 +5316,7 @@
       if (state.page === 'downloads') renderDownloads();
     });
     window.hongguo.auth.onUpdate((profile) => {
-      const prev = state.profile;
-      const prevLogged = isLoggedIn();
-      const prevId = prev && prev.userId ? String(prev.userId) : '';
-      state.profile = profile || null;
-      const nowLogged = isLoggedIn();
-      const nowId = state.profile && state.profile.userId ? String(state.profile.userId) : '';
-      if (!nowLogged || !prevLogged || (prevId && nowId && prevId !== nowId)) {
-        resetAccountLibrary();
-        if (nowLogged) {
-          state.favoritesTab = 'account-favorites';
-          state.historyTab = 'account-history';
-        } else {
-          state.favoritesTab = 'local';
-          state.historyTab = 'local';
-        }
-      }
-      renderAccountSlot();
-      if (state.page === 'me') renderMe();
-      else if (state.page === 'favorites') renderFavorites();
-      else if (state.page === 'history') renderHistory();
+      applyAuthProfile(profile, { notify: true });
     });
   }
 

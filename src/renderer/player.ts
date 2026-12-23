@@ -1,3 +1,4 @@
+// @ts-nocheck
 /* MSE 播放器 + 弹幕层（渲染进程） */
 (function () {
   function sleep(ms) {

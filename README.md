@@ -5,13 +5,14 @@
 - **官网网页链路**：请求官网接口，新版加密资源用官方前端解密 Worker 的 WASM 做 CENC 解密，再通过本地 MSE 流播放或调用 ffmpeg 合成标准 MP4；旧版 `legacy_play_info` 直链 MP4 通过本地 Range 代理直接播放与下载。
 - **App 播放 SDK 链路**：移植开源项目 `sunnysky123/hongguo-web` 的 Node.js 版签名、设备注册、片源取址、Spade 内容密钥解包与 MP4 CENC 解密模块，向 App 端接口获取完整分集，把加密片源在本地解密成标准 MP4 后交给播放器直读。官网网页端只开放前 N 集的新剧，在客户端里可以拿到完整分集列表并播放、下载。
 
-搜索、账号登录与账号数据读取通过独立的官方会话完成：搜索由隐藏的官网同源页面自动附带 `msToken` / `a_bogus` 签名后请求官网搜索接口；登录打开独立的官方登录窗口（手机验证码 / 扫码），成功后把官网 Cookie 同步到客户端；已登录时通过同一隐藏官网会话读取红果账号的收藏、喜欢与观看历史（只读展示，不修改官网数据）。主界面始终是自绘桌面 UI，登录窗口和隐藏会话不参与主界面渲染。
+搜索、账号登录与账号数据读取通过独立的隐藏官方会话完成：搜索由隐藏的官网同源页面自动附带 `msToken` / `a_bogus` 签名后请求官网搜索接口；登录在客户端自绘弹窗内完成验证码 / 扫码，主进程用不可见、不可聚焦的同源会话来生成二维码、发送验证码并轮询登录态，成功后把官网 Cookie 同步到客户端；已登录时通过同一隐藏官网会话读取红果账号的收藏、喜欢与观看历史（只读展示，不修改官网数据）。主界面始终是自绘桌面 UI，隐藏会话不参与主界面渲染，也不会弹出任何官方窗口。
 
 > 非官方客户端，仅供个人学习研究使用；接口与内容版权归原平台所有。
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 
-## 功能（v1.5.1）
+## 功能（v1.6.0）
 
+- **TypeScript 源码与 Node.js 构建**：主进程与渲染层源码均为 `src/**/*.ts`，通过 `tsc` 编译到 `build/`，Electron 入口为 `build/main/main.js`；`npm run build` 完成编译并复制静态渲染文件，GitHub 语言统计以 TypeScript 为主（`vendor/hg` 与解密 Worker 标记为 vendored）
 - **抖音式沉浸刷剧（启动默认页）**：
   - 默认进入「沉浸刷剧」推荐流，顶部可切换推荐 / 真人剧 / 漫剧 / AI 剧；页面采用 9:16 竖屏舞台 + 模糊封面背景填充，PC 宽屏下也保持短视频观感
   - 自动试看第 1 集：打开页面即获取分集并播放第 1 集，试看基于 App 完整分集链路；不再等待官网详情接口，直接取 App 分集起播，详情在起播成功后后台补齐
@@ -31,8 +32,9 @@
 - **红果账号收藏 / 喜欢 / 观看历史（只读）**：
   - 通过隐藏官网登录会话调用官网账号接口：收藏 `/api/pc/bookshelf-list`、喜欢 `/api/pc/liked-list`、观看历史 `/api/pc/watch-history`，自动携带已登录 Cookie 与官网安全签名
   - 字段归一化与官网账号页逻辑一致：收藏读取 `series_id / series_title / series_cover_url`，喜欢读取 `series_detail`，观看历史解析 `series_detail / item_id / current_play_position / read_timestamp / watched_episode / clamped_to_max_episode`，换算集数、播放进度与续播位置
-  - 「我的片单」在已登录时显示「账号收藏 / 账号喜欢 / 本机片单」三个标签页；「观看记录」显示「账号观看历史 / 本机记录」两个标签页，均支持加载更多、刷新、未登录失效提示与重试
-  - 账号观看历史点击「继续播放」会按官网记录定位集数并从上报进度继续；账号数据仅读取展示，与官网收藏操作互相独立
+  - 「我的片单」在已登录时显示「账号收藏 / 账号喜欢 / 本机片单」三个标签页；「观看记录」显示「账号观看历史 / 本机记录」两个标签页；列表滑到底部自动续页加载（无手动「加载更多」按钮），支持刷新、未登录失效提示与重试
+  - 片单卡片直接显示「第 N 集 / 看到 MM:SS」，点击后不在详情页停留，而是在官网账号历史与本机记录中取更新时间最新的一条，直接进入播放器定位到对应集数与播放进度；没有观看记录时才回到详情页
+  - 账号观看历史、本机记录、首页「继续观看」与我的主页「最近观看」均明确标出观看集数、进度与来源；账号数据仅读取展示，与官网收藏操作互相独立
 - **HEIC 封面自动转换**：本地图片代理 `stream.js /img` 检测 HEIC/HEIF 后使用 `heic-convert`（libheif-js WASM + jpeg-js）转为 JPEG 并缓存，解决 App 书城 / 创作者作品封面在 Chromium 中部分无法显示的问题
 - **App 完整分集与解密播放**：
   - 分集接口优先调用 App SDK：先完成设备注册与六头签名，再取回完整分集（实测《欺诈师：欺神演出第七季》96 集、《历代皇帝和我交易》98 集），失败时回退官网网页接口
@@ -54,10 +56,10 @@
   - 搜索结果页：短剧卡片、结果总数、分页、快捷搜索词、空态与错误重试
   - 通过隐藏的官网同源会话调用官方 `/api/search/result`、`/api/search/suggestion`，自动携带 `msToken` 与 `a_bogus` 签名
 - **账号登录**：
-  - 侧栏底部「登录账号」，打开独立官方登录窗口，自动弹出官网登录框
-  - 支持手机号 + 验证码登录，以及红果短剧 App / 抖音 App 扫码登录
-  - 每 1.6 秒轮询官网 `/api/pc/profile`，登录成功后同步 Cookie、持久化账号昵称与头像
-  - 登录后可读取官网账号的收藏、喜欢与观看历史；退出登录会清理官网 Cookie、账号信息、账号数据缓存与隐藏会话
+  - 侧栏底部「登录账号」，在客户端内弹出自己绘制的登录弹窗，可切换「验证码登录 / 扫码登录」，不打开官方页面或独立窗口
+  - 验证码登录由隐藏会话填写官网登录框并触发获取验证码 / 提交；扫码登录直接展示隐藏会话生成的官网登录二维码并自动轮询确认状态
+  - 每 1.3 秒轮询官网 `/api/pc/profile`，登录成功后同步 Cookie、持久化账号昵称与头像，弹窗自动关闭并刷新账号数据
+  - 关闭弹窗会取消隐藏登录会话；退出登录会清理官网 Cookie、账号信息、账号数据缓存与隐藏会话
 - **首页推荐 / 热播榜 / 分类浏览**：实时推荐流与换一批、主推大图、继续观看入口；热播 / 真人 / 漫剧 / AI 剧 / 新剧 / 必看 / 热搜榜；真人剧 / 漫剧 / AI 剧频道与题材筛选
 - **剧集详情**：封面、评分、标签、简介、分段选集、分集剧情、热评、相关推荐、收藏按钮
 - **自绘播放器**：
@@ -67,7 +69,7 @@
   - 侧栏新增「评论」选项卡，与选集 / 剧情并列；展示剧集评论总数、评论列表、失败重试与加载更多，切换选项卡后保留已加载内容
   - 弹幕层按视频画面区域对齐，多轨滚动，可开关
   - 自动连播、下一集预加载、5 秒节流保存播放进度
-- **观看记录**：按剧去重、记录集数与进度、一键续播、单条删除 / 清空，并汇总本地观看统计；登录红果账号后可切换查看官网账号观看历史
+- **观看记录**：按剧去重、记录集数与进度、一键续播、单条删除 / 清空；登录红果账号后可切换查看官网账号观看历史，卡片显示集数角标与「第 N 集 · 看到 MM:SS」进度文案
 - **下载管理**：
   - App 片源：解密后直接保存标准 MP4，无需 ffmpeg
   - 官网加密资源：队列下载两条轨道并解密，ffmpeg 无损合成 MP4
@@ -88,7 +90,7 @@
 | --- | --- |
 | ![播放器](docs/screenshots/player.png) | ![搜索](docs/screenshots/search.png) |
 
-| 官方登录窗口（扫码 / 验证码） | 下载管理 |
+| 登录弹窗（验证码 / 扫码） | 下载管理 |
 | --- | --- |
 | ![登录](docs/screenshots/login.png) | ![下载](docs/screenshots/downloads.png) |
 
@@ -96,7 +98,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.5.1-win-x64.zip`
+1. 解压 `dist/HongGuoDesktop-1.6.0-win-x64.zip`
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -117,9 +119,9 @@
 
 ### 登录
 
-- 点击侧栏「登录账号」后，主进程打开独立官方登录窗口（1000×740，允许官网域名内导航，禁用新窗口），加载官网首页并自动点击「登录」按钮弹出官方登录框。
-- 登录方式完全由官网决定：手机号 + 验证码 / 红果短剧 App 扫码 / 抖音 App 扫码。登录窗口静音、沙箱隔离，主界面不被官网页面替换。
-- 登录成功后，客户端从 Electron 会话读取 `hongguoduanju.com` 域名 Cookie，写入 `cookie.json` 同步到主进程 API 客户端，并把 `userId / nickname / avatarUrl / loginAt` 写入 `profile.json`。
+- 点击侧栏「登录账号」或登录态失效提示后，渲染层弹出应用内自绘登录弹窗（验证码登录 / 扫码登录），不创建可见官方窗口。
+- 主进程维护一个 `show:false`、`skipTaskbar:true`、`focusable:false`、沙箱隔离的隐藏官网会话，用它自动打开官网登录框：验证码登录通过隐藏会话填写手机号与验证码并点击提交，扫码登录从其登录框提取二维码 `data:` 图片供自绘弹窗展示；隐藏会话轮询 `/api/pc/profile` 确认登录成功。
+- 登录成功后，客户端从 Electron 会话读取 `hongguoduanju.com` 域名 Cookie，写入 `cookie.json` 同步到主进程 API 客户端，并把 `userId / nickname / avatarUrl / loginAt` 写入 `profile.json`。关闭弹窗或退出登录会销毁隐藏登录会话。
 - 登录态用于官网网页链路（搜索、账号校验、旧版片源等）；App 播放链路使用本地生成的设备标识，不依赖官网账号登录。
 - 退出登录会清理 `hongguoduanju.com` 域名 Cookie、`profile.json` 与隐藏会话，再重新获取游客 Cookie 并预热搜索会话。
 
@@ -151,10 +153,11 @@ data/
 
 ```bash
 cd hongguo-desktop
-npm install                 # 运行依赖 heic-convert；devDependencies：electron 45.8.2、electron-builder 26.18.0、playwright-core
-npm start                   # 启动桌面端（Windows / 桌面 Linux）
+npm install                 # 运行依赖 heic-convert；devDependencies：typescript 6.0.3、electron 45.8.2、electron-builder 26.18.0、playwright-core
+npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
+npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 生成 dist/HongGuoDesktop-1.5.1-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.6.0-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -165,25 +168,27 @@ npm run pack:linux          # 仅用于验证打包后运行路径
 ## 架构
 
 ```
-src/main/
-  main.js         便携目录、无边框窗口、IPC、playCache、App SDK 初始化、日志
-  preload.js      contextBridge 暴露 window.hongguo（api/stream/auth/account/history/downloads/settings/favorites/stats/app/win）
-  app-sdk.js      App 播放 SDK 适配：设备标识与密钥路径、完整分集、取流解密、预热、MP4 探针
-  app-content.js  App 内容接口：创作者资料/作品/演职员、App 书城发现、App 搜索联想
-  api.js          官网接口：推荐流游标分页、detail、episode-summaries、play-info、榜单/分类 SSR、评论、弹幕
-  official.js     隐藏官网同源会话：签名搜索、搜索联想、账号 profile 与收藏 / 喜欢 / 观看历史读取
-  auth.js         官方登录窗口、登录态轮询、Cookie 同步、profile 持久化、退出登录
-  decryptor.js    vm 沙箱隔离加载官方解密 Worker，每轨独立实例 + 串行队列
-  stream.js       本地 127.0.0.1 随机端口服务：/stream/:sid/init|seg（MSE 分片）、/legacy/:sid（直链/本地明文 MP4 Range 代理）、/img（封面头像代理 + HEIC 转 JPEG 缓存）
-  downloader.js   下载队列、App 片源解密直存、官网加密资源解密与 ffmpeg 合成、legacy 直链直存
-  store.js        settings / history / downloads / profile / favorites / stats JSON 存储
+src/main/        （全部为 .ts，tsc 编译到 build/main/）
+  main.ts         便携目录、无边框窗口、IPC、playCache、App SDK 初始化、日志
+  preload.ts      contextBridge 暴露 window.hongguo（api/stream/auth/account/history/downloads/settings/favorites/stats/app/win）
+  app-sdk.ts      App 播放 SDK 适配：设备标识与密钥路径、完整分集、取流解密、预热、MP4 探针
+  app-content.ts  App 内容接口：创作者资料/作品/演职员、App 书城发现、App 搜索联想
+  api.ts          官网接口：推荐流游标分页、detail、episode-summaries、play-info、榜单/分类 SSR、评论、弹幕
+  official.ts     隐藏官网同源会话：签名搜索、搜索联想、账号 profile 与收藏 / 喜欢 / 观看历史读取
+  auth.ts         隐藏登录会话、应用内验证码 / 扫码登录、登录态轮询、Cookie 同步、profile 持久化、退出登录
+  decryptor.ts    vm 沙箱隔离加载官方解密 Worker，每轨独立实例 + 串行队列
+  stream.ts       本地 127.0.0.1 随机端口服务：/stream/:sid/init|seg（MSE 分片）、/legacy/:sid（直链/本地明文 MP4 Range 代理）、/img（封面头像代理 + HEIC 转 JPEG 缓存）
+  downloader.ts   下载队列、App 片源解密直存、官网加密资源解密与 ffmpeg 合成、legacy 直链直存
+  store.ts        settings / history / downloads / profile / favorites / stats JSON 存储
 
-src/renderer/
+src/renderer/    （全部为 .ts，tsc 编译到 build/renderer/；index.html 与 styles.css 由 build 脚本复制）
   index.html      CSP 与页面骨架（标题栏搜索框、侧栏账号区、无级倍速面板）
-  styles.css      三套主题变量、沉浸刷剧流与评论抽屉、创作者主页、App 发现、我的主页、播放器、弹窗、响应式
-  icons.js        内联 SVG 图标
-  player.js       MsePlayer（MSE 双 SourceBuffer + legacy/本地直链模式）+ DanmakuLayer（多轨弹幕）
-  app.js          页面栈与状态：抖音式沉浸刷剧、创作者主页、App 发现、我的主页、首页推荐、搜索、榜单、分类、详情、记录与统计、片单、下载、播放器、设置、账号
+  styles.css      三套主题变量、平面化深色界面、沉浸刷剧流与评论抽屉、创作者主页、App 发现、我的主页、播放器、登录弹窗、响应式
+  icons.ts        内联 SVG 图标
+  player.ts       MsePlayer（MSE 双 SourceBuffer + legacy/本地直链模式）+ DanmakuLayer（多轨弹幕）
+  app.ts          页面栈与状态：抖音式沉浸刷剧、创作者主页、App 发现、我的主页、首页推荐、搜索、榜单、分类、详情、记录与统计、片单续播、自动加载、下载、播放器、设置、登录弹窗、账号
+
+scripts/copy-static.cjs  TypeScript 编译后复制渲染层 HTML / CSS 到 build/renderer/
 
 vendor/hg/        移植自 sunnysky123/hongguo-web 的 App 播放 SDK
   config.json     设备与客户端常量配置
@@ -210,7 +215,7 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 ### 接口与限制
 
 - 搜索：可用。通过隐藏官网同源会话附带 `msToken` + `a_bogus` 签名调用官网接口；高频或异常请求可能触发官网安全验证，客户端会提示稍后重试或更换关键词
-- 账号登录：可用。打开独立官方登录窗口完成验证码或扫码登录，客户端只同步官网登录态与 Cookie，不实现也不绕过付费/会员逻辑
+- 账号登录：可用。在应用内自绘弹窗完成验证码或扫码登录，隐藏同源会话只负责生成二维码、发送验证码与同步官网登录态 Cookie，不实现也不绕过付费/会员逻辑
 - App 完整分集：通过用户指定移植的 `hongguo-web` SDK 获取 App 端分集与片源，解决官网网页端只下发前 N 个 `vid` 的问题；若上游接口变动、设备注册失败或网络不可达，会自动回退官网网页分集并显示原有限制提示
 - 清晰度：官网新版资源 `720p` / `480p` / `360p` 可用；`540p`、`2k` 返回 `protected_playback_unavailable`，`1080p` 需要登录（401）；App 片源按片源实际档位提供，默认优先 H.264，个别剧集仅提供 BVC2 时会提示暂不支持
 - 旧版直链资源通常只有 720p，选择 480p / 360p 时自动回退 720p
@@ -221,6 +226,16 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.6.0（2026-12-23）
+
+- 源码迁移为 TypeScript：`src/main/*.ts` 与 `src/renderer/*.ts` 共 14 个文件，`npm run build` 通过 `tsc` 编译并复制静态文件，Electron 从 `build/main/main.js` 启动
+- 无头 Electron + Playwright 验证：
+  - 自绘登录弹窗：打开后为应用内弹窗，手机号校验提示正确；切换扫码后可拿到真实 24KB 级二维码 `data:` 图片；弹窗期间唯一可见窗口仍是 1280×880 主窗口，官方登录会话 `show:false`；关闭弹窗后隐藏登录会话被销毁，无任何可见官方窗口
+  - 首页推荐：初始 10 部（主推 1 + 推荐 9），触底后自动追加到 20 部、30 部，无手动「加载更多」按钮
+  - 我的片单：账号收藏 45 部测试数据首屏加载 20 部后继续自动加载到 45 部并显示「已显示全部内容」；卡片点击动作为 `favorite-resume`，首卡显示「第 8 集 / 看到 01:05」，点击后直接进入播放器并定位第 8 集；本机记录更新的卡片优先显示「本机进度」并取本机集数进度
+  - 账号观看历史：卡片显示集数角标与「第 8 集 · 看到 01:05」，触底从 20 部自动加载到 45 部；我的主页最近观看合并账号与本机记录，显示「第 8 集 · 账号进度 · 看到 01:05」并可点击续播
+- 已知未实测部分：真实手机号短信验证码 / 扫码在用户手机上的最终确认流程需要真实账号操作；本轮验证覆盖了隐藏会话二维码提取、手机号/验证码本地校验和登录态推送后的界面切换
 
 ### v1.5.1（2026-12-23）
 
@@ -292,7 +307,8 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 
 - 移动 / 电视端专属功能未做：电视遥控器输入法与电视搜索、DLNA 投屏、竖屏触摸手势、手机云账号片单 / 预约 / 进度上报、应用内更新、长按临时加速、清屏播放等
 - 账号收藏 / 喜欢 / 观看历史为只读同步：官网账号写入、批量管理、取消收藏 / 删除历史与账号进度上报尚未接入，客户端内收藏与观看记录仍保存在本机
-- 登录界面仍为独立官方登录窗口（应用内自绘登录弹窗与跨域滑块验证整合尚未完成）
+- 登录弹窗的验证码 / 二维码由隐藏同源会话驱动，仍依赖官网登录组件；遇到官网额外弹滑块校验时可能需要在官网会话内完成，自绘弹窗暂未内置滑块交互
+- 打包后的 Linux 同构产物验证通过；Windows zip 使用 Electron 45.8.2 win32-x64 生成，Linux 环境无法直接运行 exe，Windows 真机启动未实测
 - App「关注」需要官方 App 登录态，创作者主页的「关注」按钮当前给出提示；演员榜（剧星榜 / 星光榜）未在参考项目中找到接口，未移植
 - App SDK 依赖上游接口与设备注册流程，上游改版后可能需要同步更新 `vendor/hg`
 - 纯 JS SM3 为兼容 Electron BoringSSL 的回退实现，已用系统 OpenSSL 的 SM3 校验多组输入一致

@@ -1,3 +1,4 @@
+// @ts-nocheck
 /* 自绘线性图标集（24x24，currentColor） */
 (function () {
   const wrap = (inner, extra = '') =>

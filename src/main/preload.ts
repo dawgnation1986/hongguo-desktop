@@ -1,3 +1,4 @@
+// @ts-nocheck
 'use strict';
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -39,6 +40,11 @@ contextBridge.exposeInMainWorld('hongguo', {
   auth: {
     getProfile: () => call('auth:getProfile'),
     login: () => call('auth:login'),
+    startQr: (options) => call('auth:startQr', options || {}),
+    qrStatus: () => call('auth:qrStatus'),
+    sendCode: (phone) => call('auth:sendCode', phone),
+    submitCode: (phone, code) => call('auth:submitCode', phone, code),
+    cancelLogin: () => call('auth:cancelLogin'),
     logout: () => call('auth:logout'),
     refresh: () => call('auth:refresh'),
     onUpdate: (cb) => subscribe('auth:update', cb),
