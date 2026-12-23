@@ -1,0 +1,62 @@
+{
+  "name": "hongguo-desktop",
+  "version": "1.5.1",
+  "description": "红果短剧桌面版 - 自绘 UI + 原生数据层 + App 播放 SDK",
+  "main": "src/main/main.js",
+  "author": "local",
+  "license": "GPL-3.0-only",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:headless": "xvfb-run -a electron . --no-sandbox --disable-gpu",
+    "pack:win": "electron-builder --win zip --x64",
+    "pack:linux": "electron-builder --linux dir"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.56.1"
+  },
+  "build": {
+    "appId": "com.hongguo.desktop",
+    "productName": "HongGuoDesktop",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "vendor/hg/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "HongGuoDesktop-${version}-win-x64.${ext}",
+      "icon": "assets/icon.ico",
+      "signExecutable": false
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "executableName": "hongguo-desktop"
+    },
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg.exe",
+        "to": "bin/ffmpeg.exe"
+      }
+    ]
+  },
+  "dependencies": {
+    "heic-convert": "^2.1.0"
+  }
+}

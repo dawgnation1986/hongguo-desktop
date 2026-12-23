@@ -1,0 +1,4748 @@
+/* 红果短剧桌面版 - 渲染进程主逻辑（自绘 UI + 路由 + 播放器控制） */
+(function () {
+  'use strict';
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  const ICON = (name) => (window.ICONS && window.ICONS[name]) || '';
+
+  function esc(v) {
+    return String(v === undefined || v === null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function fmtSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n > 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+    if (n > 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    if (n > 1024) return (n / 1024).toFixed(0) + ' KB';
+    return n + ' B';
+  }
+
+  function fmtCount(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return String(v || '');
+    if (n >= 100000000) return (n / 100000000).toFixed(1) + ' 亿';
+    if (n >= 10000) return (n / 10000).toFixed(1) + ' 万';
+    return String(n);
+  }
+
+  function resolveTheme() {
+    const t = (state.settings && state.settings.theme) || 'dark';
+    if (t === 'system') {
+      try {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'warm';
+      } catch (_) {
+        return 'dark';
+      }
+    }
+    return ['dark', 'warm', 'card'].includes(t) ? t : 'dark';
+  }
+
+  function applyTheme() {
+    const resolved = resolveTheme();
+    document.body.dataset.theme = resolved;
+    document.body.dataset.themeSetting = (state.settings && state.settings.theme) || 'dark';
+  }
+
+  function dateKeyLocal(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  function fmtWatchDuration(sec) {
+    const n = Math.max(0, Math.round(Number(sec) || 0));
+    if (n < 60) return `${n} 秒`;
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    if (h <= 0) return `${m} 分钟`;
+    return `${h} 小时 ${m} 分`;
+  }
+
+  function watchStatsSummary(stats) {
+    const days = (stats && stats.days) || {};
+    const today = new Date();
+    const todayKey = dateKeyLocal(today);
+    const todaySec = Number(days[todayKey]) || 0;
+    let weekSec = 0;
+    let totalSec = Number(stats && stats.total) || 0;
+    if (!totalSec) totalSec = Object.values(days).reduce((a, v) => a + (Number(v) || 0), 0);
+    const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
+      weekSec += Number(days[dateKeyLocal(d)]) || 0;
+    }
+    let streak = 0;
+    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    // 今天没看时，连续天数从昨天开始算（避免刚打开页面显示断签）
+    if (!(Number(days[dateKeyLocal(cursor)]) > 0)) cursor.setDate(cursor.getDate() - 1);
+    while ((Number(days[dateKeyLocal(cursor)]) || 0) > 0 && streak < 400) {
+      streak++;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    const heat = [];
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 111);
+    const maxDay = Math.max(1, ...Object.values(days).map((v) => Number(v) || 0));
+    for (let i = 0; i < 112; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = dateKeyLocal(d);
+      const sec = Number(days[key]) || 0;
+      const level = sec <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((sec / maxDay) * 4)));
+      heat.push({ key, sec, level, label: `${key} · ${fmtWatchDuration(sec)}` });
+    }
+    return { todaySec, weekSec, totalSec, streak, heat };
+  }
+
+  async function flushWatchStats() {
+    if (!state.pendingWatchSec || state.pendingWatchSec < 0.5) return;
+    const sec = Math.min(120, state.pendingWatchSec);
+    state.pendingWatchSec = 0;
+    try {
+      state.stats = await window.hongguo.stats.add(sec);
+    } catch (_) {}
+  }
+
+  function friendlyPlayError(err) {
+    const m = (err && err.message) || String(err || '');
+    if (/protected_playback_unavailable|protected_playback|HTTP 40[13]|401|403/.test(m)) {
+      return '该集暂不可播放（可能需要登录或在官方 App 观看）';
+    }
+    if (/timeout|network|fetch failed|ECONN|ENOTFOUND/i.test(m)) return '网络异常，请稍后重试';
+    return m || '播放失败';
+  }
+
+  const BOARDS = [
+    { key: 'hot-drama', label: '热播榜' },
+    { key: 'hot-real-drama', label: '真人热播' },
+    { key: 'hot-comic-drama', label: '漫剧热播' },
+    { key: 'hot-ai-drama', label: 'AI 剧热播' },
+    { key: 'new-drama', label: '新剧榜' },
+    { key: 'must-watch-drama', label: '必看榜' },
+    { key: 'hot-search-drama', label: '热搜榜' },
+  ];
+
+  const CHANNELS = [
+    { key: 'real-drama', label: '真人剧' },
+    { key: 'comic-drama', label: '漫剧' },
+    { key: 'ai-drama', label: 'AI 剧' },
+    { key: 'comic', label: '漫画' },
+  ];
+
+  const HOT_WORDS = ['穿越', '重生', '逆袭', '霸总', '甜宠', '复仇', '年代', '古装', '悬疑', '家庭', '民国', '脑洞'];
+
+  const PAGE_TITLES = {
+    shorts: '沉浸刷剧',
+    home: '首页推荐',
+    discover: 'App 发现',
+    search: '搜索短剧',
+    rank: '热播榜',
+    category: '分类浏览',
+    detail: '剧集详情',
+    player: '正在播放',
+    history: '观看记录',
+    favorites: '我的片单',
+    downloads: '下载管理',
+    creator: '创作者主页',
+    me: '我的主页',
+  };
+
+  const EP_PAGE_SIZE = 30;
+
+  function episodeRangeLabel(start, total) {
+    const end = Math.min(total, start + EP_PAGE_SIZE);
+    return `${start + 1}-${end}`;
+  }
+
+  function clampEpisodeRange(start, total) {
+    if (total <= EP_PAGE_SIZE) return 0;
+    const maxStart = Math.floor((total - 1) / EP_PAGE_SIZE) * EP_PAGE_SIZE;
+    const n = Math.floor((Number(start) || 0) / EP_PAGE_SIZE) * EP_PAGE_SIZE;
+    return Math.max(0, Math.min(maxStart, n));
+  }
+
+  function rangeTabsHTML(total, activeStart, action) {
+    if (total <= EP_PAGE_SIZE) return '';
+    const tabs = [];
+    for (let start = 0; start < total; start += EP_PAGE_SIZE) {
+      tabs.push(`<button class="range-tab ${start === activeStart ? 'active' : ''}" data-action="${action}" data-start="${start}">${episodeRangeLabel(start, total)}</button>`);
+    }
+    return `<div class="range-tabs">${tabs.join('')}</div>`;
+  }
+
+  function newAccountSlot() {
+    return {
+      items: [],
+      loaded: false,
+      loading: false,
+      error: '',
+      moreError: '',
+      code: '',
+      hasMore: false,
+      nextOffset: 0,
+      unavailable: 0,
+      token: 0,
+    };
+  }
+
+  function isLoggedIn() {
+    const p = state.profile;
+    return !!(p && (p.nickname || p.userId));
+  }
+
+  const state = {
+    page: '',
+    params: {},
+    stack: [],
+    viewToken: 0,
+    settings: {
+      definition: '720p',
+      autoNext: true,
+      preloadNext: true,
+      danmaku: true,
+      playbackRate: 1,
+      volume: 0.8,
+      theme: 'dark',
+      ffmpegPath: '',
+    },
+    appInfo: { version: '1.0.0', dataDir: '', platform: '' },
+    history: [],
+    favorites: [],
+    favoritesTab: 'local',
+    historyTab: 'local',
+    accountLib: {
+      favorites: newAccountSlot(),
+      likes: newAccountSlot(),
+      history: newAccountSlot(),
+    },
+    stats: { days: {}, total: 0 },
+    downloads: [],
+    profile: null,
+    homeChannel: 'recommend',
+    homeCatPage: 1,
+    homeCatCache: new Map(),
+    detailRangeStart: 0,
+    pendingWatchSec: 0,
+    lastWatchTick: 0,
+    authBusy: false,
+    feed: null,
+    feedEntries: new Map(),
+    cache: { detail: new Map(), episodes: new Map(), rank: new Map(), category: new Map(), search: new Map() },
+    searchTotalPages: 1,
+    suggestItems: [],
+    suggestIndex: -1,
+    suggestToken: 0,
+    rankBoard: 'hot-drama',
+    rankPage: 1,
+    catRoute: 'real-drama',
+    catSub: '',
+    catPage: 1,
+    currentDetail: null,
+    player: null,
+    msePlayer: null,
+    danmakuLayer: null,
+    playerTimer: null,
+    loadingDrag: false,
+    modalConfirm: null,
+    shorts: null,
+    creator: null,
+    discoverTab: '8',
+    discoverCache: new Map(),
+    detailCastCache: new Map(),
+  };
+
+  const els = {};
+
+  /* ---------------- 通用 UI ---------------- */
+
+  function injectIcons(root = document) {
+    $$('[data-icon]', root).forEach((el) => {
+      el.innerHTML = ICON(el.dataset.icon);
+    });
+  }
+
+  function setView(html) {
+    const view = els.view;
+    view.classList.remove('hidden');
+    els.playerView.classList.add('hidden');
+    if (els.shortsView) els.shortsView.classList.add('hidden');
+    view.innerHTML = html;
+    injectIcons(view);
+    view.scrollTop = 0;
+  }
+
+  function renderLoadingBlock(text = '正在加载…') {
+    return `<div class="loading-block"><span class="spinner"></span><span>${esc(text)}</span></div>`;
+  }
+
+  function skeletonPage(text = '正在加载…') {
+    const cards = Array.from({ length: 10 })
+      .map(() => '<div class="skeleton-card"><div class="sk-cover"></div><div class="sk-line"></div><div class="sk-line short"></div></div>')
+      .join('');
+    return `<div class="page-wrap">
+      <div class="sk-head"><div class="sk-line title"></div><div class="sk-line short"></div></div>
+      <div class="sk-hero"></div>
+      <div class="card-grid">${cards}</div>
+      <div class="loading-tip"><span class="spinner small"></span>${esc(text)}</div>
+    </div>`;
+  }
+
+  function renderError(message) {
+    setView(`<div class="error-state">
+      <div class="err-ico">${ICON('alert')}</div>
+      <div class="err-title">加载失败</div>
+      <div class="err-msg">${esc(message || '未知错误')}</div>
+      <button class="btn primary" data-action="retry">${ICON('refresh')}<span>重试</span></button>
+    </div>`);
+  }
+
+  function emptyState(icon, title, desc, actionLabel, action) {
+    return `<div class="empty-state">
+      <div class="empty-ico">${ICON(icon)}</div>
+      <div class="empty-title">${esc(title)}</div>
+      <div class="empty-desc">${esc(desc)}</div>
+      ${actionLabel ? `<button class="btn primary" data-action="${esc(action)}">${esc(actionLabel)}</button>` : ''}
+    </div>`;
+  }
+
+  function showToast(message, type = 'info') {
+    const root = $('#toast-root');
+    const life = type === 'error' ? 4200 : 3000;
+    const key = `${type}:${message}`;
+    const existing = Array.from(root.children).find((n) => n.dataset.toastKey === key);
+    if (existing) {
+      clearTimeout(existing._hideTimer);
+      clearTimeout(existing._removeTimer);
+      existing.classList.add('show');
+      existing._hideTimer = setTimeout(() => {
+        existing.classList.remove('show');
+        existing._removeTimer = setTimeout(() => existing.remove(), 260);
+      }, life);
+      return;
+    }
+    while (root.children.length >= 3) root.firstElementChild.remove();
+    const node = document.createElement('div');
+    node.className = `toast ${type}`;
+    node.dataset.toastKey = key;
+    const ico = type === 'error' ? ICON('alert') : type === 'success' ? ICON('check') : ICON('info');
+    node.innerHTML = `<span class="toast-ico">${ico}</span><span class="toast-msg">${esc(message)}</span>`;
+    root.appendChild(node);
+    requestAnimationFrame(() => node.classList.add('show'));
+    node._hideTimer = setTimeout(() => {
+      node.classList.remove('show');
+      node._removeTimer = setTimeout(() => node.remove(), 260);
+    }, life);
+  }
+
+  function imgUrl(url) {
+    if (!url) return '';
+    if (String(url).startsWith('data:')) return url;
+    const port = state.appInfo && state.appInfo.streamPort;
+    if (!port) return url;
+    return `http://127.0.0.1:${port}/img?url=${encodeURIComponent(url)}`;
+  }
+
+  function coverTag(url, cls, seriesId = '') {
+    if (!url) return `<div class="${cls} img-placeholder"></div>`;
+    const fb = seriesId ? ` data-cover-series="${esc(seriesId)}"` : '';
+    return `<img class="${cls}" src="${esc(imgUrl(url))}" alt="" loading="lazy" draggable="false"${fb} />`;
+  }
+
+  function tagsHTML(tags, limit = 4) {
+    return (tags || [])
+      .slice(0, limit)
+      .map((t) => `<span class="chip">${esc(t)}</span>`)
+      .join('');
+  }
+
+  function seriesCard(item, opts = {}) {
+    const tags = (item.tags || []).slice(0, 2).map((t) => esc(t)).join(' · ');
+    return `<div class="card" data-action="open-detail" data-series-id="${esc(item.series_id)}" title="${esc(item.name)}">
+      <div class="card-cover">
+        ${coverTag(item.cover, 'card-img', item.series_id)}
+        <div class="card-shade"></div>
+        <div class="card-play"><span>${ICON('play')}</span></div>
+        ${item.right_text ? `<span class="card-badge">${esc(item.right_text)}</span>` : ''}
+        ${opts.removeFav ? `<button class="fav-remove" data-action="fav-remove" data-series-id="${esc(item.series_id)}" title="移出片单">${ICON('close')}</button>` : ''}
+      </div>
+      <div class="card-title">${esc(item.name)}</div>
+      <div class="card-sub">${tags || '短剧'}</div>
+    </div>`;
+  }
+
+  async function getSeriesData(seriesId, force = false) {
+    if (!force && state.cache.detail.has(seriesId) && state.cache.episodes.has(seriesId)) {
+      return { detail: state.cache.detail.get(seriesId), episodes: state.cache.episodes.get(seriesId) };
+    }
+    const [detail, episodes] = await Promise.all([
+      window.hongguo.api.getDetail(seriesId),
+      window.hongguo.api.getEpisodes(seriesId),
+    ]);
+    if (!episodes.items || !episodes.items.length) {
+      const fallback = buildFallbackEpisodes(detail.series);
+      if (fallback.length) {
+        episodes.items = fallback;
+        episodes.firstVid = episodes.firstVid || fallback[0].item_id;
+        episodes.fallback = true;
+      }
+    }
+    if (episodes.source === 'app' && episodes.items && episodes.items.length) {
+      const wasLimited = Number(detail.series.accessible) > 0 && Number(detail.series.accessible) < episodes.items.length;
+      detail.series.accessible = episodes.items.length;
+      if (episodes.episode_cnt && episodes.episode_cnt > Number(detail.series.episode_cnt || 0)) {
+        detail.series.episode_cnt = episodes.episode_cnt;
+      }
+      if (wasLimited) detail.series.right_text = `全${detail.series.episode_cnt || episodes.items.length}集`;
+    }
+    state.cache.detail.set(seriesId, detail);
+    state.cache.episodes.set(seriesId, episodes);
+    return { detail, episodes };
+  }
+
+  // 部分新剧（2026 备案、SSR 未启用 episodeSummaries）官网只返回试看 vid_list 与总集数，
+  // 这里用详情里的 vid_list 生成选集占位：有 vid 的前几集可播放，其余显示为受限集。
+  function buildFallbackEpisodes(series) {
+    const vids = Array.isArray(series && series.vid_list) ? series.vid_list.filter(Boolean) : [];
+    const total = Math.max(Number(series && series.episode_cnt) || 0, vids.length);
+    if (!vids.length || total <= 0) return [];
+    const accRaw = Number(series && series.accessible) || 0;
+    const playable = accRaw > 0 ? Math.min(accRaw, vids.length) : vids.length;
+    const items = [];
+    for (let i = 0; i < total; i++) {
+      items.push({
+        index: i + 1,
+        episode_no: i + 1,
+        item_id: i < playable ? String(vids[i]) : '',
+        summary: '',
+        cover: '',
+        duration: 0,
+      });
+    }
+    return items;
+  }
+
+  function freeCountFor(series, episodes) {
+    if (!episodes || !episodes.length) return 0;
+    if (episodes.every((e) => e && e.item_id)) return episodes.length;
+    const acc = Number(series && series.accessible) || 0;
+    let limit = acc > 0 ? Math.min(acc, episodes.length) : episodes.length;
+    // 如果选集尾部存在缺少 item_id 的占位集，可播放范围不能超过连续有 item_id 的前缀
+    let prefix = 0;
+    while (prefix < episodes.length && episodes[prefix].item_id) prefix++;
+    if (prefix < episodes.length) limit = Math.min(limit, prefix);
+    return Math.max(0, limit);
+  }
+
+  function showRestrictedToast(epNo, freeCount) {
+    if (freeCount > 0) showToast(`第 ${epNo} 集为受限内容，官网网页端当前仅开放前 ${freeCount} 集`, 'info');
+    else showToast('该剧当前暂无可播放的分集', 'info');
+  }
+
+  /* ---------------- 导航 ---------------- */
+
+  function updateChrome() {
+    const title = PAGE_TITLES[state.page] || '红果短剧';
+    els.titlebarName.textContent = state.page === 'player' ? '红果短剧 · 正在播放' : `红果短剧 · ${title}`;
+    const navKey = state.page === 'detail' ? '' : state.page;
+    $$('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === navKey));
+  }
+
+  function navigate(name, params = {}, { push = true } = {}) {
+    if (state.page === 'player' && name !== 'player') leavePlayer();
+    if (state.page === 'shorts' && name !== 'shorts') leaveShorts();
+    if (push && state.page && state.page !== name) {
+      state.stack.push({ name: state.page, params: { ...state.params } });
+    }
+    state.page = name;
+    state.params = params || {};
+    updateChrome();
+    renderPage();
+  }
+
+  function navigateRoot(name) {
+    if (state.page === 'player') leavePlayer();
+    if (state.page === 'shorts' && name !== 'shorts') leaveShorts();
+    state.stack = [];
+    state.page = name;
+    state.params = {};
+    updateChrome();
+    renderPage();
+  }
+
+  function goBack() {
+    const prev = state.stack.pop();
+    if (state.page === 'player') leavePlayer();
+    if (state.page === 'shorts' && (!prev || prev.name !== 'shorts')) leaveShorts();
+    if (prev) {
+      state.page = prev.name;
+      state.params = prev.params || {};
+      updateChrome();
+      renderPage();
+    } else {
+      navigateRoot('home');
+    }
+  }
+
+  function renderPage() {
+    const page = state.page;
+    if (page === 'shorts') return enterShorts();
+    if (page === 'home') return renderHome();
+    if (page === 'discover') return renderDiscover();
+    if (page === 'search') return renderSearch();
+    if (page === 'rank') return renderRank();
+    if (page === 'category') return renderCategory();
+    if (page === 'detail') return renderDetail(state.params.seriesId, state.params);
+    if (page === 'creator') return renderCreator(state.params.userId, state.params);
+    if (page === 'history') return renderHistory();
+    if (page === 'favorites') return renderFavorites();
+    if (page === 'downloads') return renderDownloads();
+    if (page === 'me') return renderMe();
+    if (page === 'player') return enterPlayer();
+    return renderHome();
+  }
+
+  /* ---------------- 首页 ---------------- */
+
+  const HOME_TABS = [
+    { key: 'recommend', label: '推荐' },
+    { key: 'real-drama', label: '真人剧' },
+    { key: 'comic-drama', label: '漫剧' },
+  ];
+
+  function homeTabsHTML(active) {
+    return `<div class="pill-tabs home-tabs">${HOME_TABS.map(
+      (t) => `<button class="pill ${t.key === active ? 'active' : ''}" data-action="home-channel" data-channel="${t.key}">${t.label}</button>`
+    ).join('')}</div>`;
+  }
+
+  async function renderHome(force = false) {
+    const token = ++state.viewToken;
+    const channel = state.homeChannel || 'recommend';
+    if (channel === 'recommend') {
+      if (state.feed && !force) {
+        renderHomeContent();
+        return;
+      }
+      setView(skeletonPage(force ? '正在为你换一批…' : '正在加载推荐…'));
+      try {
+        const feed = await window.hongguo.api.getFeed(10);
+        if (token !== state.viewToken || state.page !== 'home' || state.homeChannel !== 'recommend') return;
+        state.feed = feed;
+        for (const it of feed.items) state.feedEntries.set(it.series_id, it);
+        renderHomeContent();
+      } catch (e) {
+        if (token !== state.viewToken || state.page !== 'home') return;
+        renderError(e.message || '推荐加载失败');
+      }
+      return;
+    }
+    const page = state.homeCatPage || 1;
+    const key = `${channel}:${page}`;
+    if (!force && state.homeCatCache.has(key)) {
+      renderHomeChannelContent(state.homeCatCache.get(key), channel, page);
+      return;
+    }
+    setView(`<div class="page-wrap home-page">
+      <div class="page-head"><div><h1 class="page-title">${channel === 'real-drama' ? '真人剧' : '漫剧'}</h1><p class="page-sub">按剧种浏览，点击即可选集播放</p></div></div>
+      ${homeTabsHTML(channel)}
+      ${renderLoadingBlock('正在加载剧集…')}
+    </div>`);
+    try {
+      const data = await window.hongguo.api.getCategory(channel, page);
+      if (token !== state.viewToken || state.page !== 'home') return;
+      state.homeCatCache.set(key, data);
+      renderHomeChannelContent(data, channel, page);
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'home') return;
+      renderError(e.message || '加载失败');
+    }
+  }
+
+  function renderHomeChannelContent(data, channel, page) {
+    const items = (data && data.items) || [];
+    const totalPages = Math.max(1, Number(data && data.totalPages) || 1);
+    if (!items.length) {
+      setView(`<div class="page-wrap home-page">
+        <div class="page-head"><div><h1 class="page-title">${channel === 'real-drama' ? '真人剧' : '漫剧'}</h1><p class="page-sub">按剧种浏览，点击即可选集播放</p></div></div>
+        ${homeTabsHTML(channel)}
+        ${emptyState('film', '这个频道暂时没有内容', '试试切换其他频道或稍后刷新', '重新加载', 'retry')}
+      </div>`);
+      return;
+    }
+    const pagination = totalPages > 1
+      ? `<div class="pager-row">
+          <button class="btn small ghost" data-action="home-cat-prev" ${page <= 1 ? 'disabled' : ''}>${ICON('prev')}<span>上一页</span></button>
+          <span class="pager-text">第 ${page} / ${totalPages} 页</span>
+          <button class="btn small ghost" data-action="home-cat-next" ${page >= totalPages ? 'disabled' : ''}><span>下一页</span>${ICON('next')}</button>
+        </div>`
+      : '';
+    setView(`<div class="page-wrap home-page">
+      <div class="page-head"><div><h1 class="page-title">${channel === 'real-drama' ? '真人剧' : '漫剧'}</h1><p class="page-sub">按剧种浏览，点击即可选集播放</p></div></div>
+      ${homeTabsHTML(channel)}
+      <section class="section">
+        <div class="section-head"><h2>${channel === 'real-drama' ? '真人剧' : '漫剧'}精选</h2><span class="section-sub">共 ${data.total || items.length} 部</span></div>
+        <div class="card-grid">${items.map(seriesCard).join('')}</div>
+      </section>
+      ${pagination}
+    </div>`);
+  }
+
+  function renderHomeContent() {
+    const feed = state.feed;
+    if (!feed || !feed.items.length) {
+      setView(emptyState('film', '暂时没有推荐内容', '稍后再试一次吧', '重新加载', 'retry'));
+      return;
+    }
+    const hero = feed.items[0];
+    const rest = feed.items.slice(1);
+    const history = state.history.filter((h) => h.progress > 2 && h.series_cover).slice(0, 4);
+    const continueHTML = history.length
+      ? `<section class="section">
+          <div class="section-head"><h2>继续观看</h2><span class="section-sub">接着上次的进度</span></div>
+          <div class="continue-row">${history
+            .map((h) => {
+              const pct = h.duration > 0 ? Math.min(100, (h.progress / h.duration) * 100) : 0;
+              return `<div class="continue-card" data-action="continue-history" data-series-id="${esc(h.series_id)}">
+                <div class="cc-cover">${coverTag(h.series_cover, 'cc-img')}</div>
+                <div class="cc-info">
+                  <div class="cc-title">${esc(h.series_name)}</div>
+                  <div class="cc-sub">第 ${h.item_index} 集 · 看到 ${fmtTime(h.progress)}</div>
+                  <div class="cc-bar"><div class="cc-bar-in" style="width:${pct.toFixed(1)}%"></div></div>
+                </div>
+                <div class="cc-play">${ICON('play')}</div>
+              </div>`;
+            })
+            .join('')}</div>
+        </section>`
+      : '';
+
+    const heroHTML = `<div class="hero">
+      ${coverTag(hero.cover, 'hero-bg')}
+      <div class="hero-shade"></div>
+      <div class="hero-inner">
+        <div class="hero-info">
+          <div class="hero-kicker"><span class="k-dot"></span>今日热推</div>
+          <h1 class="hero-title">${esc(hero.name)}</h1>
+          <div class="hero-tags">
+            ${hero.right_text ? `<span class="chip strong">${esc(hero.right_text)}</span>` : ''}
+            ${tagsHTML(hero.tags, 4)}
+          </div>
+          <p class="hero-intro">${esc(hero.intro || '')}</p>
+          <div class="hero-actions">
+            <button class="btn primary lg" data-action="hero-play" data-series-id="${esc(hero.series_id)}">${ICON('play')}<span>立即播放</span></button>
+            <button class="btn ghost lg" data-action="open-detail" data-series-id="${esc(hero.series_id)}">${ICON('info')}<span>查看详情</span></button>
+          </div>
+        </div>
+        <div class="hero-poster" data-action="open-detail" data-series-id="${esc(hero.series_id)}">${coverTag(hero.cover, 'hero-poster-img')}</div>
+      </div>
+    </div>`;
+
+    setView(`<div class="page-wrap home-page">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">首页推荐</h1>
+          <p class="page-sub">实时推荐，发现下一部好看的短剧</p>
+        </div>
+        <button class="btn ghost" id="btn-refresh-feed" data-action="refresh-feed">${ICON('refresh')}<span>换一批</span></button>
+      </div>
+      ${homeTabsHTML('recommend')}
+      ${heroHTML}
+      ${continueHTML}
+      <section class="section">
+        <div class="section-head"><h2>为你推荐</h2><span class="section-sub">共 ${feed.items.length} 部</span></div>
+        <div class="card-grid">${rest.map(seriesCard).join('')}</div>
+      </section>
+    </div>`);
+  }
+
+  /* ---------------- 沉浸刷剧（抖音式上下滑视频流） ---------------- */
+
+  const SHORTS_TABS = [
+    { key: 'recommend', label: '推荐' },
+    { key: 'real-drama', label: '真人剧' },
+    { key: 'comic-drama', label: '漫剧' },
+    { key: 'ai-drama', label: 'AI 剧' },
+  ];
+  const SHORTS_PAGE_SIZE = 10;
+
+  function shortsTabLabel(channel) {
+    const t = SHORTS_TABS.find((x) => x.key === channel);
+    return t ? t.label : '推荐';
+  }
+
+  function shortsEnsureState() {
+    if (!state.shorts) {
+      state.shorts = {
+        channel: 'recommend',
+        channels: new Map(),
+        activeIndex: 0,
+        msePlayer: null,
+        videoEl: null,
+        loadToken: 0,
+        dataToken: 0,
+        watchTimer: null,
+        castCache: new Map(),
+        castPending: new Map(),
+        commentsOpen: false,
+        commentsWasPlaying: false,
+        commentsToken: 0,
+        wheelLockUntil: 0,
+        scrollLockUntil: 0,
+        muted: false,
+        shortsClickTimer: null,
+        prewarmTried: new Set(),
+      };
+    }
+    return state.shorts;
+  }
+
+  function shortsChannelState(channel) {
+    const S = shortsEnsureState();
+    if (!S.channels.has(channel)) {
+      S.channels.set(channel, {
+        items: [],
+        seen: new Set(),
+        index: 0,
+        cursor: { sessionId: '', requestId: '', hasMore: false },
+        page: 0,
+        totalPages: 1,
+        hasMore: true,
+        done: false,
+        loading: false,
+      });
+    }
+    return S.channels.get(channel);
+  }
+
+  function shortsAvatarHTML(creator, cls = '') {
+    if (creator && creator.avatar) {
+      return `<img class="${cls}" src="${esc(imgUrl(creator.avatar))}" alt="" loading="lazy" draggable="false" />`;
+    }
+    return `<span class="${cls} short-avatar-ph">${ICON(creator ? 'user' : 'film')}</span>`;
+  }
+
+  function shortsCardHTML(item, idx, cs) {
+    const S = shortsEnsureState();
+    const cached = S.castCache.get(item.series_id);
+    const creator = (cached && cached.creator) || null;
+    const userId = creator ? creator.user_id : '';
+    const creatorName = creator ? creator.name : item.name;
+    const creatorRole = creator ? creator.role : '短剧';
+    const bg = item.cover ? imgUrl(item.cover) : '';
+    const tags = (item.tags || []).slice(0, 3).map((t) => esc(t)).join(' · ');
+    const metaParts = [];
+    if (tags) metaParts.push(tags);
+    if (item.episode_cnt) metaParts.push(`全 ${item.episode_cnt} 集`);
+    else if (item.right_text) metaParts.push(item.right_text);
+    const meta = metaParts.join(' · ');
+    const isFav = state.favorites.some((f) => String(f.series_id) === String(item.series_id));
+    const hist = state.history.find((h) => String(h.series_id) === String(item.series_id) && h.progress > 2);
+    const badgeText = hist ? `看过第 ${hist.item_index} 集 · 试看第 1 集` : '第 1 集 · 自动试看';
+    return `<section class="short-card ${idx === (cs.index || 0) ? 'active' : ''}" data-index="${idx}" data-series-id="${esc(item.series_id)}" data-user-id="${esc(userId)}" data-state="idle">
+      <div class="short-stage">
+        <div class="short-bg"${bg ? ` style="background-image:url('${esc(bg)}')"` : ''}></div>
+        <div class="short-bg-shade"></div>
+        <video class="short-video" playsinline preload="none" muted></video>
+        <div class="short-top-grad"></div>
+        <div class="short-bottom-grad"></div>
+        <div class="short-loading">
+          <span class="spinner"></span>
+          <span class="short-loading-text">准备试看…</span>
+        </div>
+        <div class="short-center-play">${ICON('play')}</div>
+        <div class="short-badge">${esc(badgeText)}</div>
+        <div class="short-info">
+          <button class="short-creator" type="button" data-action="short-creator" data-series-id="${esc(item.series_id)}" data-user-id="${esc(userId)}">
+            <span class="short-avatar">${shortsAvatarHTML(creator)}</span>
+            <span class="short-creator-text">
+              <span class="short-creator-name">${esc(creatorName)}</span>
+              <span class="short-creator-role">${esc(creatorRole)} · 点击看主页</span>
+            </span>
+          </button>
+          <h2 class="short-title">${esc(item.name)}</h2>
+          <div class="short-meta">${esc(meta || '红果短剧')}</div>
+          ${item.intro ? `<p class="short-intro">${esc(String(item.intro).slice(0, 92))}</p>` : ''}
+          <div class="short-cta-row">
+            <button class="short-cta ghost" type="button" data-action="short-detail" data-series-id="${esc(item.series_id)}">${ICON('film')}<span>选集 / 详情</span></button>
+            <button class="short-cta primary" type="button" data-action="short-play-full" data-series-id="${esc(item.series_id)}">${ICON('play')}<span>全集播放</span></button>
+          </div>
+        </div>
+        <div class="short-side">
+          <button class="short-act" type="button" data-action="short-creator" data-series-id="${esc(item.series_id)}" data-user-id="${esc(userId)}" title="打开创作者主页">
+            <span class="short-act-ico short-side-avatar">${shortsAvatarHTML(creator)}</span>
+            <span class="short-act-label">主页</span>
+          </button>
+          <button class="short-act short-fav-btn ${isFav ? 'active' : ''}" type="button" data-action="short-fav" data-series-id="${esc(item.series_id)}" title="收藏">
+            <span class="short-act-ico">${ICON('heart')}</span>
+            <span class="short-act-label">${isFav ? '已收藏' : '收藏'}</span>
+          </button>
+          <button class="short-act" type="button" data-action="short-comments" data-series-id="${esc(item.series_id)}" title="查看评论">
+            <span class="short-act-ico">${ICON('comment')}</span>
+            <span class="short-act-label">评论</span>
+          </button>
+          <button class="short-act" type="button" data-action="short-mute" title="静音/有声">
+            <span class="short-act-ico short-mute-ico">${ICON(S.muted ? 'mute' : 'volume')}</span>
+            <span class="short-act-label">${S.muted ? '已静音' : '声音'}</span>
+          </button>
+          <button class="short-act" type="button" data-action="short-playpause" title="暂停/继续">
+            <span class="short-act-ico">${ICON('pause')}</span>
+            <span class="short-act-label">暂停</span>
+          </button>
+        </div>
+        <div class="short-progress"><div class="short-progress-in"></div></div>
+      </div>
+    </section>`;
+  }
+
+  function renderShortsShell() {
+    const S = shortsEnsureState();
+    els.shortsView.innerHTML = `<div class="shorts-shell">
+      <div class="shorts-topbar">
+        <div class="shorts-tabs">${SHORTS_TABS.map(
+          (t) => `<button class="shorts-tab ${t.key === S.channel ? 'active' : ''}" type="button" data-action="shorts-channel" data-channel="${t.key}">${t.label}</button>`
+        ).join('')}</div>
+        <div class="shorts-top-actions">
+          <button class="shorts-mini-btn" type="button" data-action="shorts-refresh" title="换一批">${ICON('refresh')}<span>换一批</span></button>
+          <button class="shorts-mini-btn" type="button" data-action="shorts-exit" title="返回经典首页">${ICON('back')}<span>返回首页</span></button>
+        </div>
+      </div>
+      <div class="shorts-track" id="shorts-track"></div>
+      <div class="shorts-comments hidden" id="shorts-comments"></div>
+    </div>`;
+    const track = $('#shorts-track');
+    if (track) {
+      track.addEventListener('scroll', () => {
+        const S2 = shortsEnsureState();
+        if (Date.now() < S2.scrollLockUntil) return;
+        if (S2._scrollTimer) clearTimeout(S2._scrollTimer);
+        S2._scrollTimer = setTimeout(() => {
+          if (state.page !== 'shorts') return;
+          const tr = $('#shorts-track');
+          if (!tr || Date.now() < S2.scrollLockUntil) return;
+          const cs = shortsChannelState(S2.channel);
+          const idx = Math.round(tr.scrollTop / Math.max(1, tr.clientHeight));
+          if (idx >= 0 && idx < cs.items.length && idx !== cs.index) shortsActivate(idx, { load: true });
+        }, 140);
+      });
+    }
+  }
+
+  function renderShortsLoading(channel, text) {
+    const track = $('#shorts-track');
+    if (!track) return;
+    track.innerHTML = `<section class="short-card short-card-loading active">
+      <div class="short-stage">
+        <div class="short-bg"></div>
+        <div class="short-loading"><span class="spinner"></span><span class="short-loading-text">${esc(text || '正在加载…')}</span></div>
+      </div>
+    </section>`;
+    track.scrollTop = 0;
+  }
+
+  function appendShortsNewCards(channel, fromIndex) {
+    const S = shortsEnsureState();
+    if (state.page !== 'shorts' || S.channel !== channel) return;
+    const track = $('#shorts-track');
+    if (!track || track.querySelector('.short-card-loading')) return;
+    const cs = shortsChannelState(channel);
+    if (fromIndex >= cs.items.length) return;
+    const frag = document.createDocumentFragment();
+    for (let i = fromIndex; i < cs.items.length; i++) {
+      const holder = document.createElement('div');
+      holder.innerHTML = shortsCardHTML(cs.items[i], i, cs);
+      const node = holder.firstElementChild;
+      if (node) frag.appendChild(node);
+    }
+    track.appendChild(frag);
+    $$('.short-card', track).forEach((c, i) => c.classList.toggle('active', i === cs.index));
+    if (cs.index === 0 && fromIndex === 1) {
+      const first = track.querySelector('.short-card[data-index="0"]');
+      if (first) first.classList.add('active');
+    }
+  }
+
+  async function loadMoreShorts(channel) {
+    const cs = shortsChannelState(channel);
+    if (cs.loading) return false;
+    if (cs.done) return false;
+    cs.loading = true;
+    const before = cs.items.length;
+    try {
+      if (channel === 'recommend') {
+        let attempts = 0;
+        let added = 0;
+        while (attempts < 3 && added === 0) {
+          attempts++;
+          const hasCursor = cs.cursor.sessionId && cs.cursor.requestId;
+          const data = await window.hongguo.api.getFeed(SHORTS_PAGE_SIZE, hasCursor ? { sessionId: cs.cursor.sessionId, requestId: cs.cursor.requestId } : {});
+          const hasMore = data.hasMore !== false;
+          cs.cursor = { sessionId: data.sessionId || '', requestId: data.requestId || '', hasMore };
+          for (const it of data.items || []) {
+            const sid = String((it && it.series_id) || '');
+            if (!sid || cs.seen.has(sid)) continue;
+            cs.seen.add(sid);
+            cs.items.push(it);
+            state.feedEntries.set(sid, it);
+            added++;
+          }
+          if (!hasMore) {
+            // 当前推荐会话取尽后，下一轮换新会话，保持可以一直往下刷
+            cs.cursor = { sessionId: '', requestId: '', hasMore: false };
+          }
+        }
+        cs.done = false;
+      } else {
+        const nextPage = (cs.page || 0) + 1;
+        const data = await window.hongguo.api.getCategory(channel, nextPage);
+        cs.page = nextPage;
+        cs.totalPages = Math.max(1, Number(data.totalPages) || 1);
+        for (const it of data.items || []) {
+          const sid = String((it && it.series_id) || '');
+          if (!sid || cs.seen.has(sid)) continue;
+          cs.seen.add(sid);
+          cs.items.push(it);
+          state.feedEntries.set(sid, it);
+        }
+        cs.done = nextPage >= cs.totalPages || !(data.items || []).length;
+      }
+      if (cs.items.length > before) appendShortsNewCards(channel, before);
+      return true;
+    } catch (e) {
+      showToast(friendlyPlayError(e) || '视频流加载失败', 'error');
+      return false;
+    } finally {
+      cs.loading = false;
+    }
+  }
+
+  function destroyShortsPlayer() {
+    const S = shortsEnsureState();
+    if (S.msePlayer) {
+      try {
+        S.msePlayer.destroy();
+      } catch (_) {}
+      S.msePlayer = null;
+    }
+    if (S.videoEl) {
+      try {
+        S.videoEl.pause();
+        S.videoEl.removeAttribute('src');
+        S.videoEl.load();
+      } catch (_) {}
+      S.videoEl = null;
+    }
+  }
+
+  function setShortCardState(card, status, text) {
+    if (!card) return;
+    card.dataset.state = status;
+    const box = card.querySelector('.short-loading');
+    if (!box) return;
+    if (status === 'loading' || status === 'buffering') {
+      box.classList.remove('hidden', 'error');
+      box.innerHTML = `<span class="spinner"></span><span class="short-loading-text">${esc(text || '缓冲中…')}</span>`;
+    } else if (status === 'error') {
+      box.classList.remove('hidden');
+      box.classList.add('error');
+      box.innerHTML = `<span class="short-loading-ico">${ICON('alert')}</span><span class="short-loading-text">${esc(text || '试看加载失败')}</span><button class="short-retry" type="button" data-action="short-retry">${ICON('refresh')}<span>重试</span></button>`;
+    } else {
+      box.classList.add('hidden');
+      box.classList.remove('error');
+    }
+  }
+
+  function applyShortsVideoFit(video, card) {
+    if (!video || !card) return;
+    const stage = card.querySelector('.short-stage');
+    if (!stage) return;
+    const vw = video.videoWidth || 0;
+    const vh = video.videoHeight || 0;
+    const cw = stage.clientWidth || 0;
+    const ch = stage.clientHeight || 0;
+    if (!vw || !vh || !cw || !ch) return;
+    const rV = vw / vh;
+    const rC = cw / ch;
+    const crop = rV > rC ? 1 - rC / rV : 1 - rV / rC;
+    const cover = crop <= 0.12;
+    video.classList.toggle('fit-cover', cover);
+    video.classList.toggle('fit-contain', !cover);
+    card.dataset.fit = cover ? 'cover' : 'contain';
+  }
+
+  function updateShortPlayUI(card, playing) {
+    if (!card) return;
+    card.classList.toggle('is-paused', !playing);
+    const btn = card.querySelector('.short-act[data-action="short-playpause"]');
+    if (!btn) return;
+    const ico = btn.querySelector('.short-act-ico');
+    if (ico) ico.innerHTML = ICON(playing ? 'pause' : 'play');
+    const lab = btn.querySelector('.short-act-label');
+    if (lab) lab.textContent = playing ? '暂停' : '播放';
+  }
+
+  function updateShortsMuteUI() {
+    const S = shortsEnsureState();
+    $$('.short-mute-ico', els.shortsView).forEach((ico) => {
+      ico.innerHTML = ICON(S.muted ? 'mute' : 'volume');
+    });
+    $$('.short-act[data-action="short-mute"] .short-act-label', els.shortsView).forEach((lab) => {
+      lab.textContent = S.muted ? '已静音' : '声音';
+    });
+  }
+
+  function prewarmShortsNeighbor(cs, item) {
+    const S = shortsEnsureState();
+    if (!S || state.settings.preloadNext === false) return;
+    const nextItem = cs && cs.items ? cs.items[cs.index + 1] : null;
+    const sid = nextItem && String(nextItem.series_id || '');
+    if (!sid) return;
+    const definition = ['720p', '480p', '360p'].includes(state.settings.definition) ? state.settings.definition : '720p';
+    const key = `${sid}:${definition}:0`;
+    if (S.prewarmTried.has(key)) return;
+    S.prewarmTried.add(key);
+    window.hongguo.stream
+      .prewarmSeries({ seriesId: sid, definition, index: 0 })
+      .catch(() => {});
+  }
+
+  async function resolveShortsFirstEpisode(item) {
+    const sid = String(item.series_id || '');
+    if (!sid) throw new Error('缺少剧集标识');
+    let episodesObj = state.cache.episodes.get(sid);
+    if (!episodesObj || !Array.isArray(episodesObj.items) || !episodesObj.items.length) {
+      episodesObj = await window.hongguo.api.getEpisodes(sid);
+      if (episodesObj && Array.isArray(episodesObj.items) && episodesObj.items.length) {
+        state.cache.episodes.set(sid, episodesObj);
+      }
+    }
+    let items = (episodesObj && episodesObj.items) || [];
+    if (!items.length) {
+      // 极少数新剧 App 分集为空，此时才回退到官网详情 + 详情 vid_list
+      const data = await getSeriesData(sid, true);
+      items = (data && data.episodes && data.episodes.items) || [];
+      return { episodes: items, data };
+    }
+    return { episodes: items, data: null };
+  }
+
+  function startShortsCurrent(token, card, cs) {
+    const S = shortsEnsureState();
+    const item = cs.items[cs.index];
+    if (!item || !card) return;
+    const video = card.querySelector('video');
+    if (!video) return;
+    (async () => {
+      setShortCardState(card, 'loading', '正在准备试看…');
+      let episodes = [];
+      let fallbackData = null;
+      let prewarmed = false;
+      try {
+        const resolved = await resolveShortsFirstEpisode(item);
+        episodes = resolved.episodes || [];
+        fallbackData = resolved.data || null;
+        if (!episodes.length) {
+          setShortCardState(card, 'error', '该剧暂无可试看分集');
+          return;
+        }
+        const ep = episodes[0];
+        if (!ep || !ep.item_id) {
+          setShortCardState(card, 'error', '该剧暂无可试看分集');
+          return;
+        }
+        if (token !== S.loadToken || state.page !== 'shorts') return;
+        if (fallbackData && fallbackData.detail && fallbackData.detail.series) {
+          if (fallbackData.detail.series.name) {
+            const titleEl = card.querySelector('.short-title');
+            if (titleEl) titleEl.textContent = fallbackData.detail.series.name;
+          }
+          if (fallbackData.detail.series.intro) {
+            const introEl = card.querySelector('.short-intro');
+            if (!introEl) {
+              const info = card.querySelector('.short-info');
+              const metaEl = card.querySelector('.short-meta');
+              if (info && metaEl) {
+                const p = document.createElement('p');
+                p.className = 'short-intro';
+                p.textContent = String(fallbackData.detail.series.intro).slice(0, 92);
+                metaEl.insertAdjacentElement('afterend', p);
+              }
+            }
+          }
+        }
+        const player = new window.MsePlayer(video, {
+          onStatus: (status, text) => {
+            if (token !== S.loadToken || state.page !== 'shorts') return;
+            if (status === 'loading' || status === 'buffering') {
+              setShortCardState(card, status, text || '缓冲中…');
+            } else if (status === 'error') {
+              setShortCardState(card, 'error', text || '播放失败');
+            } else if (status === 'playing' || status === 'ready') {
+              setShortCardState(card, 'playing', '');
+              updateShortPlayUI(card, true);
+              applyShortsVideoFit(video, card);
+              if (!prewarmed) {
+                prewarmed = true;
+                prewarmShortsNeighbor(cs, item);
+                // 起播成功后再在后台补齐详情，避免详情请求与首集取流/解密争抢网络
+                if (!state.cache.detail.has(String(item.series_id))) {
+                  setTimeout(() => {
+                    if (token !== S.loadToken || state.page !== 'shorts') return;
+                    getSeriesData(item.series_id)
+                      .then((data) => {
+                        const series = data && data.detail && data.detail.series;
+                        if (!series) return;
+                        const titleEl = card.querySelector('.short-title');
+                        if (titleEl && series.name) titleEl.textContent = series.name;
+                      })
+                      .catch(() => {});
+                  }, 400);
+                }
+              }
+            } else if (status === 'paused') {
+              setShortCardState(card, 'paused', '');
+              updateShortPlayUI(card, false);
+            } else if (status === 'idle') {
+              setShortCardState(card, 'idle', '');
+            }
+          },
+          onMeta: () => {
+            if (token === S.loadToken) applyShortsVideoFit(video, card);
+          },
+          onError: (err) => {
+            if (token !== S.loadToken) return;
+            setShortCardState(card, 'error', friendlyPlayError(err));
+          },
+          onReady: () => {
+            if (token === S.loadToken) applyShortsVideoFit(video, card);
+          },
+        });
+        S.msePlayer = player;
+        S.videoEl = video;
+        video.muted = !!S.muted;
+        video.volume = Math.min(1, Math.max(0, Number(state.settings.volume) || 0.8));
+        video.playbackRate = Math.min(3, Math.max(0.5, Number(state.settings.playbackRate) || 1));
+        video.addEventListener('loadedmetadata', () => applyShortsVideoFit(video, card), { once: true });
+        video.addEventListener('timeupdate', () => {
+          if (token !== S.loadToken) return;
+          const dur = video.duration || 0;
+          const ratio = dur > 0 ? Math.min(1, (video.currentTime || 0) / dur) : 0;
+          const bar = card.querySelector('.short-progress-in');
+          if (bar) bar.style.width = `${(ratio * 100).toFixed(1)}%`;
+        });
+        video.addEventListener('play', () => {
+          if (token === S.loadToken) updateShortPlayUI(card, true);
+        });
+        video.addEventListener('pause', () => {
+          if (token === S.loadToken) updateShortPlayUI(card, false);
+        });
+        player.load({
+          seriesId: item.series_id,
+          itemId: ep.item_id,
+          definition: state.settings.definition,
+          sessionId: cs.cursor && cs.cursor.sessionId ? cs.cursor.sessionId : '',
+          entryId: item.entry_id || '',
+          startTime: 0,
+          autoplay: true,
+          duration: ep.duration || 0,
+        });
+        loadShortsCast(item.series_id);
+      } catch (e) {
+        if (token !== S.loadToken || state.page !== 'shorts') return;
+        setShortCardState(card, 'error', friendlyPlayError(e));
+      }
+    })();
+  }
+
+  function shortsActivate(index, { load = true } = {}) {
+    const S = shortsEnsureState();
+    const channel = S.channel;
+    const cs = shortsChannelState(channel);
+    const track = $('#shorts-track');
+    if (!track || !cs.items.length) return;
+    const idx = Math.max(0, Math.min(Number(index) || 0, cs.items.length - 1));
+    cs.index = idx;
+    S.activeIndex = idx;
+    const cards = $$('.short-card', track);
+    cards.forEach((c, i) => c.classList.toggle('active', i === idx));
+    if (!load) return;
+    destroyShortsPlayer();
+    const token = ++S.loadToken;
+    closeShortsComments(false);
+    const card = track.querySelector(`.short-card[data-index="${idx}"]`);
+    updateShortPlayUI(card, true);
+    startShortsCurrent(token, card, cs);
+    if (idx >= cs.items.length - 3) loadMoreShorts(channel);
+  }
+
+  function shortsGoIndex(target) {
+    const S = shortsEnsureState();
+    const cs = shortsChannelState(S.channel);
+    const track = $('#shorts-track');
+    if (!track || !cs.items.length) return;
+    const idx = Math.max(0, Math.min(Number(target) || 0, cs.items.length - 1));
+    if (idx === cs.index && S.msePlayer) return;
+    if (idx === cs.index && !S.msePlayer) {
+      shortsActivate(idx, { load: true });
+      return;
+    }
+    S.scrollLockUntil = Date.now() + 560;
+    track.scrollTo({ top: idx * track.clientHeight, behavior: 'smooth' });
+    shortsActivate(idx, { load: true });
+    if (idx >= cs.items.length - 3) loadMoreShorts(S.channel);
+  }
+
+  function updateShortsFavButtons(seriesId) {
+    const fav = state.favorites.some((f) => String(f.series_id) === String(seriesId));
+    $$('.short-card', els.shortsView).forEach((card) => {
+      if (String(card.dataset.seriesId) !== String(seriesId)) return;
+      const btn = card.querySelector('[data-action="short-fav"]');
+      if (!btn) return;
+      btn.classList.toggle('active', fav);
+      const lab = btn.querySelector('.short-act-label');
+      if (lab) lab.textContent = fav ? '已收藏' : '收藏';
+      const ico = btn.querySelector('.short-act-ico');
+      if (ico) ico.innerHTML = ICON('heart');
+    });
+  }
+
+  async function toggleShortFavorite(seriesId) {
+    const sid = String(seriesId);
+    const S = shortsEnsureState();
+    const exists = state.favorites.some((f) => String(f.series_id) === sid);
+    try {
+      if (exists) {
+        state.favorites = await window.hongguo.favorites.remove(sid);
+        showToast('已移出我的片单', 'info');
+      } else {
+        let item = null;
+        for (const cs of S.channels.values()) {
+          item = cs.items.find((x) => String(x.series_id) === sid);
+          if (item) break;
+        }
+        if (!item) item = state.feedEntries.get(sid) || null;
+        if (!item && state.currentDetail && String(state.currentDetail.series.series_id) === sid) {
+          item = {
+            series_id: sid,
+            name: state.currentDetail.series.name,
+            cover: state.currentDetail.series.cover,
+            intro: state.currentDetail.series.intro,
+            episode_cnt: state.currentDetail.series.episode_cnt,
+            tags: state.currentDetail.series.tags,
+            right_text: state.currentDetail.series.right_text,
+          };
+        }
+        if (!item) throw new Error('找不到这部剧的信息');
+        state.favorites = await window.hongguo.favorites.add({
+          series_id: sid,
+          series_name: item.name || '未命名短剧',
+          series_cover: item.cover || '',
+          intro: item.intro || '',
+          episode_cnt: Number(item.episode_cnt || 0),
+          tags: item.tags || [],
+          right_text: item.right_text || '',
+        });
+        showToast('已加入我的片单', 'success');
+      }
+      updateShortsFavButtons(sid);
+    } catch (e) {
+      showToast((e && e.message) || '收藏操作失败', 'error');
+    }
+  }
+
+  function applyShortsCastToCards(seriesId, data) {
+    const creator = data && data.creator;
+    if (!creator) return;
+    $$('.short-card', els.shortsView).forEach((card) => {
+      if (String(card.dataset.seriesId) !== String(seriesId)) return;
+      card.dataset.userId = creator.user_id || '';
+      const creatorBtn = card.querySelector('.short-creator');
+      if (creatorBtn) {
+        creatorBtn.dataset.userId = creator.user_id || '';
+        const nameEl = creatorBtn.querySelector('.short-creator-name');
+        if (nameEl) nameEl.textContent = creator.name || '创作者';
+        const roleEl = creatorBtn.querySelector('.short-creator-role');
+        if (roleEl) roleEl.textContent = `${creator.role || '主创'} · 点击看主页`;
+        const av = creatorBtn.querySelector('.short-avatar');
+        if (av) av.innerHTML = shortsAvatarHTML(creator);
+      }
+      const sideBtn = card.querySelector('.short-act[data-action="short-creator"]');
+      if (sideBtn) {
+        sideBtn.dataset.userId = creator.user_id || '';
+        const av = sideBtn.querySelector('.short-side-avatar');
+        if (av) av.innerHTML = shortsAvatarHTML(creator);
+      }
+    });
+  }
+
+  function loadShortsCast(seriesId) {
+    const S = shortsEnsureState();
+    const sid = String(seriesId || '');
+    if (!sid) return;
+    if (S.castCache.has(sid)) {
+      applyShortsCastToCards(sid, S.castCache.get(sid));
+      return;
+    }
+    if (S.castPending.has(sid)) return;
+    const p = window.hongguo.api
+      .getCreators(sid)
+      .then((res) => {
+        const list = (res && res.items) || [];
+        const creator = list.find((x) => /主演|演员|主创|导演/.test(x.role || '')) || list[0] || null;
+        const data = { creator, list };
+        S.castCache.set(sid, data);
+        S.castPending.delete(sid);
+        applyShortsCastToCards(sid, data);
+        return data;
+      })
+      .catch(() => {
+        S.castPending.delete(sid);
+        return null;
+      });
+    S.castPending.set(sid, p);
+  }
+
+  function formatCommentTime(ts) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n * 1000);
+    const p = (x) => String(x).padStart(2, '0');
+    const now = new Date();
+    if (d.getFullYear() === now.getFullYear()) return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  async function openShortsComments(seriesId) {
+    const S = shortsEnsureState();
+    const root = $('#shorts-comments');
+    if (!root) return;
+    const v = S.videoEl;
+    S.commentsWasPlaying = !!(v && !v.paused && !v.ended);
+    if (S.commentsWasPlaying) {
+      try { v.pause(); } catch (_) {}
+    }
+    S.commentsOpen = true;
+    const token = ++S.commentsToken;
+    root.classList.remove('hidden');
+    root.innerHTML = `<div class="shorts-comments-mask" data-action="shorts-comments-close"></div>
+      <div class="shorts-comments-panel">
+        <div class="sc-head">
+          <h3>评论</h3>
+          <button class="sc-close" type="button" data-action="shorts-comments-close" title="关闭">${ICON('close')}</button>
+        </div>
+        <div class="sc-body" id="shorts-comments-body">${renderLoadingBlock('正在加载评论…')}</div>
+      </div>`;
+    let data;
+    try {
+      data = await window.hongguo.api.getComments({ seriesId: String(seriesId), offset: 0, count: 30, scope: 'series' });
+    } catch (e) {
+      if (token !== S.commentsToken) return;
+      const body = $('#shorts-comments-body');
+      if (body) body.innerHTML = emptyState('comment', '评论加载失败', friendlyPlayError(e), '', '');
+      return;
+    }
+    if (token !== S.commentsToken) return;
+    const items = (data && data.items) || [];
+    const total = Number((data && data.total_count) || items.length) || items.length;
+    const panel = root.querySelector('.shorts-comments-panel');
+    if (panel) {
+      const h = panel.querySelector('.sc-head h3');
+      if (h) h.innerHTML = `评论 <span>${esc(String(total))}</span>`;
+    }
+    const body = $('#shorts-comments-body');
+    if (!body) return;
+    if (!items.length) {
+      body.innerHTML = `<div class="sc-empty">还没有评论，去剧集详情看看吧</div>`;
+      return;
+    }
+    body.innerHTML = `<div class="sc-list">${items
+      .map((c) => {
+        const avatar = c.user_avatar ? `<img class="sc-avatar" src="${esc(imgUrl(c.user_avatar))}" alt="" loading="lazy" />` : `<span class="sc-avatar ph">${ICON('user')}</span>`;
+        return `<div class="sc-item">
+          ${avatar}
+          <div class="sc-item-main">
+            <div class="sc-item-top"><span class="sc-name">${esc(c.user_name || '用户')}</span><span class="sc-time">${esc(formatCommentTime(c.create_time))}</span></div>
+            <p class="sc-content">${esc(c.content || '')}</p>
+            <div class="sc-item-foot">${c.digg_count ? `<span>赞 ${esc(String(c.digg_count))}</span>` : ''}${c.reply_count ? `<span>回复 ${esc(String(c.reply_count))}</span>` : ''}</div>
+          </div>
+        </div>`;
+      })
+      .join('')}</div>`;
+    // 抽屉内部滚动，不触发外层轨迹滚动
+    body.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+  }
+
+  function closeShortsComments(resume = true) {
+    const S = shortsEnsureState();
+    const root = $('#shorts-comments');
+    if (!root) return;
+    S.commentsOpen = false;
+    S.commentsToken++;
+    root.classList.add('hidden');
+    root.innerHTML = '';
+    if (resume && S.commentsWasPlaying && S.videoEl) {
+      try { S.videoEl.play().catch(() => {}); } catch (_) {}
+    }
+    S.commentsWasPlaying = false;
+  }
+
+  function toggleShortPlay() {
+    const S = shortsEnsureState();
+    const v = S.videoEl;
+    if (!v || !S.msePlayer) return;
+    if (v.paused || v.ended) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  }
+
+  function toggleShortMute() {
+    const S = shortsEnsureState();
+    S.muted = !S.muted;
+    if (S.videoEl) S.videoEl.muted = S.muted;
+    updateShortsMuteUI();
+    showToast(S.muted ? '已静音' : '已恢复声音', 'info');
+  }
+
+  function startShortsWatchTimer() {
+    const S = shortsEnsureState();
+    if (S.watchTimer) clearInterval(S.watchTimer);
+    S.watchTimer = setInterval(() => {
+      if (state.page !== 'shorts') return;
+      const v = S.videoEl;
+      if (v && !v.paused && !v.ended && v.readyState > 2) {
+        state.pendingWatchSec += 1;
+        if (state.pendingWatchSec >= 5) flushWatchStats();
+      }
+    }, 1000);
+  }
+
+  function stopShortsWatchTimer() {
+    const S = state.shorts;
+    if (!S) return;
+    if (S.watchTimer) {
+      clearInterval(S.watchTimer);
+      S.watchTimer = null;
+    }
+    flushWatchStats();
+  }
+
+  function leaveShorts() {
+    const S = state.shorts;
+    if (!S) return;
+    stopShortsWatchTimer();
+    destroyShortsPlayer();
+    if (S.shortsClickTimer) {
+      clearTimeout(S.shortsClickTimer);
+      S.shortsClickTimer = null;
+    }
+    S.commentsOpen = false;
+    S.commentsWasPlaying = false;
+    if (els.shortsView) {
+      els.shortsView.classList.add('hidden');
+      els.shortsView.innerHTML = '';
+    }
+  }
+
+  async function ensureShortsLoaded(channel) {
+    const S = shortsEnsureState();
+    const cs = shortsChannelState(channel);
+    const token = ++S.dataToken;
+    await loadMoreShorts(channel);
+    if (state.page !== 'shorts' || S.channel !== channel || token !== S.dataToken) return;
+    if (cs.items.length) {
+      renderShortsTrack(channel);
+    } else {
+      renderShortsLoading(channel, '暂时没有可刷的短剧，点击「换一批」重试');
+    }
+  }
+
+  function renderShortsTrack(channel) {
+    const S = shortsEnsureState();
+    const cs = shortsChannelState(channel);
+    const track = $('#shorts-track');
+    if (!track) return;
+    destroyShortsPlayer();
+    closeShortsComments(false);
+    if (!cs.items.length) return;
+    track.innerHTML = cs.items.map((item, idx) => shortsCardHTML(item, idx, cs)).join('');
+    const idx = Math.max(0, Math.min(Number(cs.index) || 0, cs.items.length - 1));
+    requestAnimationFrame(() => {
+      if (state.page !== 'shorts' || S.channel !== channel) return;
+      const tr = $('#shorts-track');
+      if (!tr) return;
+      S.scrollLockUntil = Date.now() + 120;
+      tr.scrollTop = idx * tr.clientHeight;
+      shortsActivate(idx, { load: true });
+    });
+  }
+
+  function enterShorts() {
+    const S = shortsEnsureState();
+    els.view.classList.add('hidden');
+    els.playerView.classList.add('hidden');
+    els.shortsView.classList.remove('hidden');
+    renderShortsShell();
+    startShortsWatchTimer();
+    const channel = S.channel;
+    const cs = shortsChannelState(channel);
+    if (cs.items.length) {
+      renderShortsTrack(channel);
+    } else {
+      renderShortsLoading(channel, `正在加载${shortsTabLabel(channel)}…`);
+      ensureShortsLoaded(channel);
+    }
+  }
+
+  function switchShortsChannel(channel) {
+    const S = shortsEnsureState();
+    if (!SHORTS_TABS.some((t) => t.key === channel)) return;
+    if (S.channel === channel) return;
+    S.channel = channel;
+    S.activeIndex = 0;
+    destroyShortsPlayer();
+    closeShortsComments(false);
+    $$('.shorts-tab', els.shortsView).forEach((b) => b.classList.toggle('active', b.dataset.channel === channel));
+    const cs = shortsChannelState(channel);
+    if (cs.items.length) {
+      renderShortsTrack(channel);
+    } else {
+      renderShortsLoading(channel, `正在加载${shortsTabLabel(channel)}…`);
+      ensureShortsLoaded(channel);
+    }
+  }
+
+  function refreshShorts() {
+    const S = shortsEnsureState();
+    const channel = S.channel;
+    const cs = shortsChannelState(channel);
+    destroyShortsPlayer();
+    closeShortsComments(false);
+    cs.items = [];
+    cs.seen = new Set();
+    cs.index = 0;
+    cs.cursor = { sessionId: '', requestId: '', hasMore: false };
+    cs.page = 0;
+    cs.totalPages = 1;
+    cs.done = false;
+    cs.loading = false;
+    renderShortsLoading(channel, `正在换一批${shortsTabLabel(channel)}…`);
+    ensureShortsLoaded(channel);
+  }
+
+  async function openShortFull(seriesId) {
+    const h = state.history.find((x) => String(x.series_id) === String(seriesId) && x.progress > 2);
+    if (h) await continueHistoryEntry(seriesId);
+    else await openCardSeries(seriesId, 0);
+  }
+
+  function activeShortSeriesId() {
+    const S = shortsEnsureState();
+    const cs = shortsChannelState(S.channel);
+    const item = cs.items[cs.index];
+    return item ? String(item.series_id) : '';
+  }
+
+  /* ---------------- 榜单 ---------------- */
+
+  async function renderRank() {
+    const board = state.rankBoard;
+    const page = state.rankPage;
+    const token = ++state.viewToken;
+    const key = `${board}:${page}`;
+    const cached = state.cache.rank.get(key);
+    if (cached) {
+      renderRankContent(cached);
+      return;
+    }
+    setView(`<div class="page-wrap">
+      <div class="page-head"><div><h1 class="page-title">热播榜</h1><p class="page-sub">实时榜单，发现正在热播的短剧</p></div></div>
+      <div class="pill-tabs">${BOARDS.map((b) => `<button class="pill ${b.key === board ? 'active' : ''}" data-action="rank-board" data-board="${b.key}">${b.label}</button>`).join('')}</div>
+      ${renderLoadingBlock('正在获取榜单…')}
+    </div>`);
+    try {
+      const data = await window.hongguo.api.getRank(board, page);
+      if (token !== state.viewToken || state.page !== 'rank') return;
+      state.cache.rank.set(key, data);
+      renderRankContent(data);
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'rank') return;
+      renderError(e.message || '榜单加载失败');
+    }
+  }
+
+  function renderRankContent(data) {
+    const board = state.rankBoard;
+    const rows = data.items
+      .map((it) => {
+        const top = it.rank <= 3;
+        return `<div class="rank-row" data-action="open-detail" data-series-id="${esc(it.series_id)}">
+          <div class="rank-no ${top ? 'top' : ''}">${String(it.rank).padStart(2, '0')}</div>
+          <div class="rank-cover">${coverTag(it.cover, 'rank-img')}<span class="rank-play">${ICON('play')}</span></div>
+          <div class="rank-info">
+            <div class="rank-title-line"><span class="rank-title">${esc(it.name)}</span>${it.status_tags.map((t) => `<span class="chip strong">${esc(t)}</span>`).join('')}</div>
+            <div class="rank-tags">${it.tags.slice(0, 5).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>
+            <p class="rank-desc">${esc(it.description || '')}</p>
+            <div class="rank-stats">
+              ${it.heat_text ? `<span>${ICON('spark')}${esc(it.heat_text)}</span>` : ''}
+              ${it.score_text ? `<span>${ICON('star')}${esc(it.score_text)}</span>` : ''}
+              ${it.episode_cnt ? `<span>${ICON('film')}全 ${it.episode_cnt} 集</span>` : ''}
+            </div>
+          </div>
+          <div class="rank-arrow">${ICON('chevron-right')}</div>
+        </div>`;
+      })
+      .join('');
+    setView(`<div class="page-wrap">
+      <div class="page-head"><div><h1 class="page-title">热播榜</h1><p class="page-sub">实时榜单，发现正在热播的短剧</p></div></div>
+      <div class="pill-tabs">${BOARDS.map((b) => `<button class="pill ${b.key === board ? 'active' : ''}" data-action="rank-board" data-board="${b.key}">${b.label}</button>`).join('')}</div>
+      ${data.updatedText ? `<div class="rank-updated">${ICON('clock')}<span>${esc(data.updatedText)}</span></div>` : ''}
+      <div class="rank-list">${rows || renderLoadingBlock('暂无榜单数据')}</div>
+      <div class="pager">
+        <button class="page-btn" data-action="rank-prev" ${state.rankPage <= 1 ? 'disabled' : ''}>${ICON('chevron-left')}<span>上一页</span></button>
+        <span class="page-ind">第 ${state.rankPage} 页</span>
+        <button class="page-btn" data-action="rank-next" ${data.items.length < 10 ? 'disabled' : ''}><span>下一页</span>${ICON('chevron-right')}</button>
+      </div>
+    </div>`);
+  }
+
+  /* ---------------- 分类 ---------------- */
+
+  async function renderCategory() {
+    const route = state.catRoute;
+    const sub = state.catSub;
+    const page = state.catPage;
+    const token = ++state.viewToken;
+    const key = `${route}|${sub}|${page}`;
+    const cached = state.cache.category.get(key);
+    if (cached) {
+      renderCategoryContent(cached);
+      return;
+    }
+    setView(`<div class="page-wrap">
+      <div class="page-head"><div><h1 class="page-title">分类浏览</h1><p class="page-sub">按频道与题材筛选短剧</p></div></div>
+      <div class="pill-tabs">${CHANNELS.map((c) => `<button class="pill ${c.key === route ? 'active' : ''}" data-action="cat-channel" data-route="${c.key}">${c.label}</button>`).join('')}</div>
+      ${renderLoadingBlock('正在获取分类…')}
+    </div>`);
+    try {
+      const data = await window.hongguo.api.getCategory(route, page, sub);
+      if (token !== state.viewToken || state.page !== 'category') return;
+      state.cache.category.set(key, data);
+      renderCategoryContent(data);
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'category') return;
+      renderError(e.message || '分类加载失败');
+    }
+  }
+
+  function renderCategoryContent(data) {
+    const route = state.catRoute;
+    const sub = state.catSub;
+    const chips = [`<button class="chip-btn ${!sub ? 'active' : ''}" data-action="cat-genre" data-slug="">全部</button>`]
+      .concat(
+        data.selectors.map(
+          (s) => `<button class="chip-btn ${sub === s.slug ? 'active' : ''}" data-action="cat-genre" data-slug="${esc(s.slug)}">${esc(s.name)}</button>`
+        )
+      )
+      .join('');
+    setView(`<div class="page-wrap">
+      <div class="page-head"><div><h1 class="page-title">分类浏览</h1><p class="page-sub">按频道与题材筛选短剧</p></div></div>
+      <div class="pill-tabs">${CHANNELS.map((c) => `<button class="pill ${c.key === route ? 'active' : ''}" data-action="cat-channel" data-route="${c.key}">${c.label}</button>`).join('')}</div>
+      <div class="chip-row">${chips}</div>
+      <div class="cat-meta"><span class="cat-meta-title">${esc(data.title)}</span><span>共 ${data.total || data.items.length} 部 · 第 ${data.pageNum}/${data.totalPages} 页</span></div>
+      <div class="card-grid">${data.items.map(seriesCard).join('')}</div>
+      ${data.items.length ? '' : renderLoadingBlock('这个分类下暂时没有内容')}
+      <div class="pager">
+        <button class="page-btn" data-action="cat-prev" ${data.pageNum <= 1 ? 'disabled' : ''}>${ICON('chevron-left')}<span>上一页</span></button>
+        <span class="page-ind">第 ${data.pageNum} / ${data.totalPages} 页</span>
+        <button class="page-btn" data-action="cat-next" ${data.pageNum >= data.totalPages ? 'disabled' : ''}><span>下一页</span>${ICON('chevron-right')}</button>
+      </div>
+    </div>`);
+  }
+
+  /* ---------------- 搜索 ---------------- */
+
+  function friendlySearchError(err) {
+    const m = (err && err.message) || String(err || '');
+    if (/验证|verify|captcha/i.test(m)) return '搜索触发了官网安全验证，请稍后重试或更换关键词';
+    if (/签名|444/i.test(m)) return '搜索签名校验失败，请稍后重试';
+    if (/网络|初始化|timeout|fetch|不可用/i.test(m)) return '搜索服务暂时不可用，请检查网络连接后重试';
+    return m || '搜索失败';
+  }
+
+  function syncSearchInput(value) {
+    const inp = els.searchInput;
+    if (!inp) return;
+    inp.value = value === undefined || value === null ? '' : String(value);
+    if (els.searchClear) els.searchClear.classList.toggle('hidden', !inp.value);
+  }
+
+  function hideSearchDropdown() {
+    clearTimeout(scheduleSuggest._timer);
+    state.suggestToken++;
+    state.suggestItems = [];
+    state.suggestIndex = -1;
+    if (els.searchDropdown) {
+      els.searchDropdown.classList.add('hidden');
+      els.searchDropdown.innerHTML = '';
+    }
+  }
+
+  function renderSearchDropdown() {
+    if (!els.searchDropdown || !els.searchInput) return;
+    const items = state.suggestItems || [];
+    if (!items.length) {
+      const q = els.searchInput.value.trim();
+      if (!q) {
+        hideSearchDropdown();
+        return;
+      }
+      els.searchDropdown.innerHTML = `<div class="sd-note">按 Enter 搜索“${esc(q)}”</div>`;
+      els.searchDropdown.classList.remove('hidden');
+      return;
+    }
+    els.searchDropdown.innerHTML = items
+      .map((it, i) => {
+        const tag = it.word_type === 'common_query' ? '<span class="sd-tag">搜索词</span>' : it.series_id ? '<span class="sd-tag">短剧</span>' : '';
+        return `<div class="sd-item ${i === state.suggestIndex ? 'active' : ''}" data-index="${i}" data-query="${esc(it.name)}">
+          <span class="sd-ico">${ICON('search')}</span>
+          <span class="sd-name">${esc(it.name)}</span>
+          ${tag}
+        </div>`;
+      })
+      .join('');
+    els.searchDropdown.classList.remove('hidden');
+  }
+
+  function scheduleSuggest() {
+    const q = els.searchInput ? els.searchInput.value.trim() : '';
+    if (els.searchClear) els.searchClear.classList.toggle('hidden', !els.searchInput.value);
+    clearTimeout(scheduleSuggest._timer);
+    if (!q) {
+      state.suggestToken++;
+      hideSearchDropdown();
+      return;
+    }
+    scheduleSuggest._timer = setTimeout(() => {
+      const token = ++state.suggestToken;
+      const cur = els.searchInput ? els.searchInput.value.trim() : '';
+      if (!cur) return;
+      let siteList = [];
+      let appList = [];
+      const mergeLists = () => {
+        const list = siteList.slice();
+        const seen = new Set(list.map((it) => String((it && it.name) || '').trim()).filter(Boolean));
+        for (const word of appList) {
+          const text = String(word || '').trim();
+          if (!text || seen.has(text)) continue;
+          seen.add(text);
+          list.push({ name: text, word_type: 'common_query' });
+          if (list.length >= 12) break;
+        }
+        return list;
+      };
+      const paint = () => {
+        if (token !== state.suggestToken) return;
+        const now = els.searchInput ? els.searchInput.value.trim() : '';
+        if (!now) return;
+        state.suggestItems = mergeLists();
+        state.suggestIndex = -1;
+        renderSearchDropdown();
+      };
+      // App 联想通常更快，先到先展示；官网结果稍后到达再合并刷新
+      window.hongguo.api
+        .appSuggest(cur)
+        .catch(() => [])
+        .then((list) => {
+          if (token !== state.suggestToken) return;
+          appList = Array.isArray(list) ? list : [];
+          paint();
+        });
+      window.hongguo.api
+        .suggest(cur)
+        .catch(() => [])
+        .then((list) => {
+          if (token !== state.suggestToken) return;
+          siteList = Array.isArray(list) ? list : [];
+          paint();
+        });
+    }, 170);
+  }
+
+  function submitGlobalSearch(value) {
+    const q = String(value === undefined || value === null ? (els.searchInput ? els.searchInput.value : '') : value)
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (!q) {
+      showToast('请输入搜索关键词', 'info');
+      if (els.searchInput) els.searchInput.focus();
+      return;
+    }
+    hideSearchDropdown();
+    syncSearchInput(q);
+    try {
+      if (els.searchInput) els.searchInput.blur();
+    } catch (_) {}
+    state.cache.search.delete(`${q}|1`);
+    goSearch(q, 1);
+  }
+
+  function goSearch(query, page = 1) {
+    const q = String(query || '').trim();
+    if (!q) return;
+    const p = Math.max(1, parseInt(page, 10) || 1);
+    if (state.page === 'search') {
+      state.params = { query: q, page: p };
+      updateChrome();
+      renderSearch();
+      return;
+    }
+    if (state.page === 'player') {
+      leavePlayer();
+      state.stack = [];
+      state.page = 'search';
+      state.params = { query: q, page: p };
+      updateChrome();
+      renderSearch();
+      return;
+    }
+    navigate('search', { query: q, page: p });
+  }
+
+  function renderSearchLanding() {
+    syncSearchInput('');
+    setView(`<div class="page-wrap">
+      <div class="search-hero">
+        <div class="search-hero-ico">${ICON('search')}</div>
+        <h1 class="page-title">搜索短剧</h1>
+        <p class="page-sub">输入剧名、演员或关键词，搜索结果直接来自红果短剧官网，支持实时联想与分页。</p>
+      </div>
+      <div class="search-hot">
+        <div class="search-hot-title">快捷搜索</div>
+        <div class="chip-row">${HOT_WORDS.map((w) => `<button class="chip-btn" data-action="search-word" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+      </div>
+    </div>`);
+    requestAnimationFrame(() => {
+      if (els.searchInput) {
+        try {
+          els.searchInput.focus();
+        } catch (_) {}
+      }
+    });
+  }
+
+  async function renderSearch() {
+    const q = String((state.params && state.params.query) || '').trim();
+    const page = Math.max(1, parseInt(state.params && state.params.page, 10) || 1);
+    syncSearchInput(q);
+    if (!q) {
+      renderSearchLanding();
+      return;
+    }
+    const token = ++state.viewToken;
+    const key = `${q}|${page}`;
+    const cached = state.cache.search.get(key);
+    if (cached) {
+      renderSearchContent(cached);
+      return;
+    }
+    setView(`<div class="page-wrap">
+      <div class="page-head"><div><h1 class="page-title">搜索短剧</h1><p class="page-sub">正在搜索“${esc(q)}”…</p></div></div>
+      ${renderLoadingBlock('正在通过官网安全会话请求搜索结果…')}
+    </div>`);
+    try {
+      const data = await window.hongguo.api.search(q, page);
+      if (token !== state.viewToken || state.page !== 'search') return;
+      state.cache.search.set(key, data);
+      renderSearchContent(data);
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'search') return;
+      state.searchTotalPages = 1;
+      setView(`<div class="page-wrap">
+        <div class="page-head"><div><h1 class="page-title">搜索短剧</h1><p class="page-sub">“${esc(q)}”</p></div></div>
+        <div class="search-empty-wrap">${emptyState('alert', '搜索失败', friendlySearchError(e), '重试', 'search-retry')}</div>
+        <div class="search-hot">
+          <div class="search-hot-title">快捷搜索</div>
+          <div class="chip-row">${HOT_WORDS.map((w) => `<button class="chip-btn" data-action="search-word" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+        </div>
+      </div>`);
+    }
+  }
+
+  function renderSearchContent(data) {
+    const q = data.query || (state.params && state.params.query) || '';
+    const items = Array.isArray(data.items) ? data.items : [];
+    const total = Number(data.total);
+    const pageNum = Number(data.pageNum) || Number(state.params && state.params.page) || 1;
+    const totalPages = Math.max(1, Number(data.totalPages) || 1);
+    state.searchTotalPages = totalPages;
+    const hotHTML = `<div class="search-hot">
+        <div class="search-hot-title">快捷搜索</div>
+        <div class="chip-row">${HOT_WORDS.map((w) => `<button class="chip-btn" data-action="search-word" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+      </div>`;
+    if (!items.length) {
+      setView(`<div class="page-wrap">
+        <div class="page-head"><div><h1 class="page-title">搜索短剧</h1><p class="page-sub">“${esc(q)}” 共找到 0 部短剧</p></div></div>
+        <div class="search-empty-wrap">${emptyState('search', '没有找到相关短剧', '换一个更短的关键词试试，或者检查有没有错别字。', '', '')}</div>
+        ${hotHTML}
+      </div>`);
+      return;
+    }
+    setView(`<div class="page-wrap">
+      <div class="page-head"><div><h1 class="page-title">搜索短剧</h1><p class="page-sub">关键词“${esc(q)}”的搜索结果</p></div></div>
+      <div class="search-result-summary"><span class="summary-ico">${ICON('search')}</span><span>“${esc(q)}” 共找到 <b>${Number.isFinite(total) ? total : items.length}</b> 部相关短剧</span></div>
+      <div class="card-grid">${items.map(seriesCard).join('')}</div>
+      <div class="pager">
+        <button class="page-btn" data-action="search-prev" ${pageNum <= 1 ? 'disabled' : ''}>${ICON('chevron-left')}<span>上一页</span></button>
+        <span class="page-ind">第 ${pageNum} / ${totalPages} 页</span>
+        <button class="page-btn" data-action="search-next" ${pageNum >= totalPages || !data.hasMore ? 'disabled' : ''}><span>下一页</span>${ICON('chevron-right')}</button>
+      </div>
+    </div>`);
+  }
+
+  /* ---------------- 账号 ---------------- */
+
+  function renderAccountSlot() {
+    const root = els.accountSlot;
+    if (!root) return;
+    const p = state.profile;
+    if (p && (p.nickname || p.userId)) {
+      const nickname = String(p.nickname || '用户');
+      const initial = nickname.trim().slice(0, 1) || '用';
+      root.innerHTML = `<div class="account-user">
+        <button class="account-main" type="button" data-action="account-me" title="打开个人主页" aria-label="打开个人主页">
+          <span class="account-avatar-wrap">
+            <span>${esc(initial)}</span>
+            ${p.avatarUrl ? `<img src="${esc(imgUrl(p.avatarUrl))}" alt="" loading="lazy" draggable="false" />` : ''}
+          </span>
+          <span class="account-info">
+            <span class="account-name" title="${esc(nickname)}">${esc(nickname)}</span>
+            <span class="account-sub">已登录 · 我的主页</span>
+          </span>
+        </button>
+        <button class="account-logout" type="button" data-action="auth-logout" title="退出登录" aria-label="退出登录">${ICON('logout')}</button>
+      </div>`;
+    } else {
+      root.innerHTML = `<button class="nav-item account-login" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>
+        <span class="nav-ico">${ICON('user')}</span>
+        <span class="nav-label">${state.authBusy ? '等待官方登录…' : '登录账号'}</span>
+      </button>`;
+    }
+  }
+
+  async function doLogin() {
+    if (state.authBusy) return;
+    state.authBusy = true;
+    renderAccountSlot();
+    showToast('已打开官方登录窗口，请使用手机验证码或扫码登录', 'info');
+    try {
+      const res = await window.hongguo.auth.login();
+      if (res && res.error) throw new Error(res.error);
+      if (res && res.profile) {
+        const prevId = state.profile && state.profile.userId ? String(state.profile.userId) : '';
+        const nextId = res.profile.userId ? String(res.profile.userId) : '';
+        if (!prevId || prevId !== nextId) {
+          resetAccountLibrary();
+          state.favoritesTab = 'account-favorites';
+          state.historyTab = 'account-history';
+        }
+        state.profile = res.profile;
+        showToast(`登录成功：${res.profile.nickname || '已登录'}`, 'success');
+        if (state.page === 'detail') renderPage();
+        if (state.page === 'me') renderMe();
+        if (state.page === 'favorites') renderFavorites();
+        if (state.page === 'history') renderHistory();
+      } else if (res && res.cancelled) {
+        showToast('已取消登录', 'info');
+      }
+    } catch (e) {
+      showToast((e && e.message) || '登录失败，请稍后重试', 'error');
+    } finally {
+      state.authBusy = false;
+      renderAccountSlot();
+    }
+  }
+
+  function doLogout() {
+    if (state.authBusy) return;
+    confirmDialog({
+      title: '退出登录',
+      text: '确定要退出当前红果账号吗？本地观看记录和已下载文件不会受影响。',
+      confirmText: '退出登录',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await window.hongguo.auth.logout();
+          state.profile = null;
+          resetAccountLibrary();
+          state.favoritesTab = 'local';
+          state.historyTab = 'local';
+          closeModal();
+          renderAccountSlot();
+          showToast('已退出登录', 'success');
+          if (state.page === 'detail') renderPage();
+          if (state.page === 'me') renderMe();
+          if (state.page === 'favorites') renderFavorites();
+          if (state.page === 'history') renderHistory();
+        } catch (e) {
+          showToast((e && e.message) || '退出登录失败，请稍后重试', 'error');
+        }
+      },
+    });
+  }
+
+  /* ---------------- 详情 ---------------- */
+
+  async function renderDetail(seriesId, params = {}) {
+    const token = ++state.viewToken;
+    if (!seriesId) {
+      navigateRoot('home');
+      return;
+    }
+    if (state.detailSeriesId !== seriesId) {
+      state.detailSeriesId = seriesId;
+      const prevResume = state.history.find((h) => String(h.series_id) === String(seriesId) && h.progress > 2);
+      state.detailRangeStart = prevResume ? Math.floor((Math.max(1, prevResume.item_index) - 1) / EP_PAGE_SIZE) * EP_PAGE_SIZE : 0;
+    }
+    setView(`<div class="page-wrap">${renderLoadingBlock('正在加载剧集详情…')}</div>`);
+    try {
+      const { detail, episodes } = await getSeriesData(seriesId, params.force);
+      if (token !== state.viewToken || state.page !== 'detail') return;
+      state.currentDetail = { series: detail.series, recommendations: detail.recommendations || [], episodes: episodes.items };
+      renderDetailContent();
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'detail') return;
+      renderError(e.message || '详情加载失败');
+    }
+  }
+
+  function renderDetailContent() {
+    const ctx = state.currentDetail;
+    if (!ctx) return;
+    const s = ctx.series;
+    const eps = ctx.episodes;
+    const freeCount = freeCountFor(s, eps);
+    const resume = state.history.find((h) => h.series_id === s.series_id && h.progress > 2);
+    const startEp = resume ? Math.min(Math.max(1, resume.item_index), eps.length || 1) : 1;
+    const ratings = s.rating !== null && s.rating !== undefined ? Number(s.rating).toFixed(1) : '';
+    const rangeStart = clampEpisodeRange(state.detailRangeStart, eps.length);
+    state.detailRangeStart = rangeStart;
+    const visibleEps = eps.slice(rangeStart, rangeStart + EP_PAGE_SIZE);
+
+    const epButtons = eps.length
+      ? visibleEps
+          .map((ep, i) => {
+            const idx = rangeStart + i;
+            const n = idx + 1;
+            const locked = n > freeCount || !ep.item_id;
+            return `<button class="ep-btn ${locked ? 'locked' : ''}" data-action="ep-click" data-ep-index="${idx}" title="第 ${n} 集${locked ? '（受限）' : ''}">
+              <span>${n}</span>${locked ? `<i class="ep-lock">${ICON('lock')}</i>` : ''}
+            </button>`;
+          })
+          .join('')
+      : '<div class="muted">暂无分集信息</div>';
+    const detailRangeTabs = rangeTabsHTML(eps.length, rangeStart, 'detail-range');
+
+    const isFav = state.favorites.some((f) => String(f.series_id) === String(s.series_id));
+    const reviewsHTML = (s.reviews || []).length
+      ? `<section class="section">
+          <div class="section-head"><h2>热门剧评</h2><span class="section-sub">${s.reviews.length} 条精选</span></div>
+          <div class="review-grid">${s.reviews
+            .map(
+              (r) => `<div class="review-card">
+                <div class="review-head">
+                  ${r.user_avatar ? `<img class="review-avatar" src="${esc(imgUrl(r.user_avatar))}" alt="" />` : `<span class="review-avatar ph"></span>`}
+                  <div class="review-user"><div class="review-name">${esc(r.user_name)}</div><div class="review-star">${ICON('star')}${r.rating ? r.rating + ' 分' : '推荐'}</div></div>
+                  <div class="review-digg">赞 ${esc(r.digg_count)}</div>
+                </div>
+                <p class="review-text">${esc(r.content)}</p>
+              </div>`
+            )
+            .join('')}</div>
+        </section>`
+      : '';
+
+    const recHTML = (ctx.recommendations || []).length
+      ? `<section class="section">
+          <div class="section-head"><h2>猜你想看</h2></div>
+          <div class="card-grid">${ctx.recommendations.slice(0, 12).map(seriesCard).join('')}</div>
+        </section>`
+      : '';
+
+    setView(`<div class="detail-page">
+      <div class="detail-backdrop">${coverTag(s.cover, 'detail-bg')}</div>
+      <div class="detail-scroll">
+        <div class="detail-topbar"><button class="btn subtle" data-action="back">${ICON('back')}<span>返回</span></button></div>
+        <div class="detail-head">
+          <div class="detail-cover">${coverTag(s.cover, 'detail-cover-img')}<span class="dc-badge">${esc(s.right_text || '')}</span></div>
+          <div class="detail-info">
+            <h1 class="detail-title">${esc(s.name)}</h1>
+            <div class="detail-meta-row">
+              ${ratings ? `<span class="score-badge">${ICON('star')}${ratings} 分</span>` : ''}
+              ${s.right_text ? `<span class="meta-pill">${esc(s.right_text)}</span>` : ''}
+              ${s.hot_text ? `<span class="meta-pill">${esc(s.hot_text)}</span>` : ''}
+              ${s.like_count ? `<span class="meta-plain">${fmtCount(s.like_count)} 点赞</span>` : ''}
+            </div>
+            <div class="detail-tags">${tagsHTML(s.tags, 8)}</div>
+            <p class="detail-intro">${esc(s.intro || '暂无简介')}</p>
+            <div class="detail-actions">
+              <button class="btn primary lg" data-action="detail-play" data-ep-index="${startEp - 1}">${ICON('play')}<span>${
+                resume ? `继续第 ${startEp} 集 · ${fmtTime(resume.progress)}` : '播放第 1 集'
+              }</span></button>
+              ${
+                resume && startEp !== 1
+                  ? `<button class="btn ghost lg" data-action="detail-play" data-ep-index="0">${ICON('film')}<span>从第 1 集开始</span></button>`
+                  : ''
+              }
+              <button class="btn ghost lg fav-btn ${isFav ? 'active' : ''}" data-action="toggle-fav" data-series-id="${esc(s.series_id)}">${ICON(isFav ? 'check' : 'star')}<span>${isFav ? '已收藏' : '收藏'}</span></button>
+            </div>
+            <div class="detail-facts">
+              <span>共 ${s.episode_cnt || eps.length} 集</span>
+              ${freeCount ? `<span>${freeCount < eps.length ? `前 ${freeCount} 集可试看` : `全 ${freeCount} 集可播放`}</span>` : ''}
+              ${s.record_number ? `<span>${esc(s.record_number)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <section class="section detail-cast-section">
+          <div class="section-head"><h2>演职员</h2><span class="section-sub">点击主创可进入个人主页</span></div>
+          <div class="detail-cast" id="detail-cast">${
+            state.detailCastCache.has(String(s.series_id))
+              ? renderCastItems(state.detailCastCache.get(String(s.series_id)))
+              : renderLoadingBlock('正在加载演职员…')
+          }</div>
+        </section>
+
+        <section class="section detail-ep-section">
+          <div class="section-head"><h2>选集</h2><span class="section-sub">共 ${eps.length} 集${freeCount < eps.length ? (freeCount > 0 ? `，官网网页端仅开放前 ${freeCount} 集` : '，当前无可播放分集') : '，均已开放'}</span></div>
+          ${detailRangeTabs}
+          <div class="episode-grid">${epButtons}</div>
+          <div class="ep-summary-box" id="detail-ep-summary">${renderEpSummaryInner(rangeStart)}</div>
+        </section>
+
+        ${reviewsHTML}
+        ${recHTML}
+      </div>
+    </div>`);
+    if (!state.detailCastCache.has(String(s.series_id))) loadDetailCast(s.series_id);
+  }
+
+  function updateFavoriteButtons(seriesId) {
+    const fav = state.favorites.some((f) => String(f.series_id) === String(seriesId));
+    $$('[data-action="toggle-fav"]').forEach((btn) => {
+      if (String(btn.dataset.seriesId) !== String(seriesId)) return;
+      btn.classList.toggle('active', fav);
+      btn.innerHTML = `${ICON(fav ? 'check' : 'star')}<span>${fav ? '已收藏' : '收藏'}</span>`;
+    });
+  }
+
+  async function toggleFavoriteSeries(seriesId) {
+    const sid = String(seriesId);
+    const exists = state.favorites.some((f) => String(f.series_id) === sid);
+    try {
+      if (exists) {
+        state.favorites = await window.hongguo.favorites.remove(sid);
+        showToast('已移出我的片单', 'info');
+      } else {
+        const s = (state.currentDetail && String(state.currentDetail.series.series_id) === sid && state.currentDetail.series) || {};
+        const item = state.feedEntries.get(sid) || {};
+        state.favorites = await window.hongguo.favorites.add({
+          series_id: sid,
+          series_name: s.name || item.name || '未命名短剧',
+          series_cover: s.cover || item.cover || '',
+          intro: s.intro || item.intro || '',
+          episode_cnt: Number(s.episode_cnt || item.episode_cnt || 0),
+          tags: s.tags || item.tags || [],
+          right_text: s.right_text || item.right_text || '',
+        });
+        showToast('已加入我的片单', 'success');
+      }
+      updateFavoriteButtons(sid);
+      if (state.page === 'favorites') renderFavorites();
+    } catch (e) {
+      showToast((e && e.message) || '收藏操作失败', 'error');
+    }
+  }
+
+  function renderEpSummaryInner(index) {
+    const ctx = state.currentDetail;
+    if (!ctx) return '';
+    const ep = ctx.episodes[index];
+    if (!ep) return '';
+    return `<div class="es-label">${ICON('film')}<span>第 ${index + 1} 集剧情</span></div><p class="es-text">${esc(ep.summary || '暂无剧情简介')}</p>`;
+  }
+
+  function updateEpSummary(index) {
+    const el = $('#detail-ep-summary');
+    if (el) el.innerHTML = renderEpSummaryInner(index);
+  }
+
+  async function playFromDetail(epIndex, startTime = 0) {
+    const ctx = state.currentDetail;
+    if (!ctx) return;
+    const eps = ctx.episodes;
+    if (!eps.length) {
+      showToast('该剧暂无分集信息', 'error');
+      return;
+    }
+    const idx = Math.max(0, Math.min(Number(epIndex) || 0, eps.length - 1));
+    const freeCount = freeCountFor(ctx.series, eps);
+    if (!eps[idx].item_id || (idx + 1 > freeCount && !startTime)) {
+      showRestrictedToast(idx + 1, freeCount);
+      return;
+    }
+    await openPlayer({
+      series: ctx.series,
+      episodes: eps,
+      index: idx,
+      startTime,
+      definition: state.settings.definition,
+      entry: state.feedEntries.get(ctx.series.series_id),
+    });
+  }
+
+  async function openCardSeries(seriesId, epIndex = 0, startTime = 0) {
+    try {
+      const { detail, episodes } = await getSeriesData(seriesId);
+      if (!episodes.items.length) {
+        showToast('该剧暂无分集信息', 'error');
+        return;
+      }
+      const idx = Math.max(0, Math.min(epIndex, episodes.items.length - 1));
+      await openPlayer({
+        series: detail.series,
+        episodes: episodes.items,
+        index: idx,
+        startTime,
+        definition: state.settings.definition,
+        entry: state.feedEntries.get(seriesId),
+      });
+    } catch (e) {
+      showToast(friendlyPlayError(e), 'error');
+    }
+  }
+
+  async function continueHistoryEntry(seriesId) {
+    const entry = state.history.find((h) => h.series_id === seriesId);
+    if (!entry) return;
+    try {
+      const { detail, episodes } = await getSeriesData(seriesId);
+      let idx = episodes.items.findIndex((e) => e.item_id === entry.item_id);
+      if (idx < 0) idx = Math.max(0, Math.min((entry.item_index || 1) - 1, episodes.items.length - 1));
+      await openPlayer({
+        series: detail.series,
+        episodes: episodes.items,
+        index: idx,
+        startTime: entry.progress || 0,
+        definition: entry.definition || state.settings.definition,
+        entry: state.feedEntries.get(seriesId),
+      });
+    } catch (e) {
+      showToast(friendlyPlayError(e), 'error');
+    }
+  }
+
+  async function continueAccountHistoryEntry(seriesId) {
+    const slot = state.accountLib.history;
+    const entry = (slot.items || []).find((h) => String(h.series_id) === String(seriesId));
+    if (!entry) return;
+    try {
+      const { detail, episodes } = await getSeriesData(seriesId);
+      let idx = episodes.items.findIndex((e) => String(e.item_id) === String(entry.item_id));
+      if (idx < 0) idx = Math.max(0, Math.min((Number(entry.item_index) || 1) - 1, episodes.items.length - 1));
+      await openPlayer({
+        series: detail.series,
+        episodes: episodes.items,
+        index: idx,
+        startTime: Number(entry.progress) || 0,
+        definition: state.settings.definition,
+        entry: state.feedEntries.get(seriesId),
+      });
+    } catch (e) {
+      showToast(friendlyPlayError(e), 'error');
+    }
+  }
+
+  /* ---------------- 创作者主页 / App 发现 / 我的主页 ---------------- */
+
+  const DISCOVER_TABS = [
+    { key: '8', label: '找剧', icon: 'discover' },
+    { key: '38', label: '真人剧', icon: 'film' },
+    { key: '32', label: '漫剧', icon: 'spark' },
+  ];
+
+  function creatorAvatarHTML(creator, cls = 'creator-avatar') {
+    if (creator && creator.avatar) {
+      return `<img class="${cls}" src="${esc(imgUrl(creator.avatar))}" alt="" loading="lazy" draggable="false" />`;
+    }
+    return `<span class="${cls} short-avatar-ph">${ICON('user')}</span>`;
+  }
+
+  function creatorBadgesHTML(p) {
+    const badges = [];
+    if (p.is_official) badges.push('<span class="creator-badge official">官方认证</span>');
+    if (p.is_blue_vip) badges.push('<span class="creator-badge vip">蓝 V</span>');
+    if (p.role) badges.push(`<span class="chip">${esc(p.role)}</span>`);
+    return badges.join('');
+  }
+
+  async function renderCreator(userId, params = {}) {
+    const token = ++state.viewToken;
+    const uid = String(userId || '');
+    if (!uid) {
+      navigateRoot('home');
+      return;
+    }
+    setView(`<div class="page-wrap creator-loading">${renderLoadingBlock('正在加载创作者主页…')}</div>`);
+    try {
+      const [profile, works] = await Promise.all([
+        window.hongguo.api.getCreatorProfile(uid),
+        window.hongguo.api.getCreatorWorks(uid, { count: 20, offset: 0 }),
+      ]);
+      if (token !== state.viewToken || state.page !== 'creator') return;
+      state.creator = {
+        userId: uid,
+        profile,
+        works: works.items || [],
+        cursor: works.next_cursor || '',
+        hasMore: !!works.has_more,
+        total: Number(works.total) || (works.items || []).length,
+        loadingMore: false,
+      };
+      renderCreatorContent();
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'creator') return;
+      const fallback = params.name ? `「${params.name}」` : '该创作者';
+      setView(`<div class="error-state">
+        <div class="err-ico">${ICON('alert')}</div>
+        <div class="err-title">创作者主页加载失败</div>
+        <div class="err-msg">${esc(`${fallback}的主页暂时无法打开：${(e && e.message) || '未知错误'}`)}</div>
+        <div class="err-actions">
+          <button class="btn primary" data-action="retry">${ICON('refresh')}<span>重试</span></button>
+          <button class="btn ghost" data-action="back">${ICON('back')}<span>返回</span></button>
+        </div>
+      </div>`);
+    }
+  }
+
+  function renderCreatorContent(keepScroll = false) {
+    const ctx = state.creator;
+    if (!ctx) return;
+    const p = ctx.profile || {};
+    const works = ctx.works || [];
+    const scrollTop = els.view.scrollTop;
+    const bg = (p.bg_covers && p.bg_covers[0]) || (works[0] && works[0].cover) || '';
+    const bgSeriesId = works[0] ? works[0].series_id : '';
+    const fans = p.fans_num === null || p.fans_num === undefined ? '—' : fmtCount(p.fans_num);
+    const follows = p.follow_user_num === null || p.follow_user_num === undefined ? '—' : fmtCount(p.follow_user_num);
+    const workTotal = ctx.total || works.length;
+    const worksHTML = works.length
+      ? `<div class="card-grid">${works.map((item) => seriesCard(item)).join('')}</div>`
+      : emptyState('film', '暂无公开作品', '该创作者还没有公开展示的短剧作品', '', '');
+    setView(`<div class="creator-page">
+      <div class="creator-hero">
+        <div class="creator-hero-bg">${bg ? coverTag(bg, 'creator-bg', bgSeriesId) : ''}</div>
+        <div class="creator-hero-shade"></div>
+        <div class="creator-topbar">
+          <button class="btn subtle" data-action="back">${ICON('back')}<span>返回</span></button>
+        </div>
+        <div class="creator-head">
+          <div class="creator-avatar-wrap">${creatorAvatarHTML(p)}</div>
+          <div class="creator-main">
+            <h1 class="creator-name">${esc(p.name || '创作者')}</h1>
+            <div class="creator-tag-row">${creatorBadgesHTML(p)}</div>
+            <p class="creator-desc">${esc(p.description || '这位创作者还没有填写简介。')}</p>
+            <div class="creator-stats">
+              <div class="cstat"><b>${esc(fans)}</b><span>粉丝</span></div>
+              <div class="cstat"><b>${esc(follows)}</b><span>关注</span></div>
+              <div class="cstat"><b>${esc(fmtCount(workTotal))}</b><span>作品</span></div>
+            </div>
+          </div>
+          <div class="creator-actions">
+            <button class="btn primary lg" data-action="creator-follow">${ICON('heart')}<span>关注</span></button>
+            <button class="btn ghost lg" data-action="creator-refresh">${ICON('refresh')}<span>刷新</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="creator-body">
+        <section class="section">
+          <div class="section-head">
+            <h2>全部作品</h2>
+            <span class="section-sub">共 ${esc(String(workTotal))} 部</span>
+          </div>
+          ${worksHTML}
+          ${ctx.hasMore ? `<div class="load-more-wrap"><button class="btn ghost" data-action="creator-more" ${ctx.loadingMore ? 'disabled' : ''}>${ICON('refresh')}<span>${ctx.loadingMore ? '正在加载…' : '加载更多作品'}</span></button></div>` : ''}
+        </section>
+      </div>
+    </div>`);
+    if (keepScroll) els.view.scrollTop = scrollTop;
+  }
+
+  async function loadMoreCreatorWorks() {
+    const ctx = state.creator;
+    if (!ctx || ctx.loadingMore || !ctx.hasMore) return;
+    ctx.loadingMore = true;
+    renderCreatorContent(true);
+    try {
+      const res = await window.hongguo.api.getCreatorWorks(ctx.userId, {
+        count: 20,
+        offset: ctx.works.length,
+        cursor: ctx.cursor || undefined,
+      });
+      const seen = new Set(ctx.works.map((w) => String(w.series_id)));
+      for (const it of res.items || []) {
+        if (!it || !it.series_id || seen.has(String(it.series_id))) continue;
+        seen.add(String(it.series_id));
+        ctx.works.push(it);
+      }
+      ctx.cursor = res.next_cursor || '';
+      ctx.hasMore = !!res.has_more && (res.items || []).length > 0;
+      ctx.total = Number(res.total) || ctx.total || ctx.works.length;
+      ctx.loadingMore = false;
+      if (state.page === 'creator') renderCreatorContent(true);
+    } catch (e) {
+      ctx.loadingMore = false;
+      if (state.page === 'creator') renderCreatorContent(true);
+      showToast((e && e.message) || '更多作品加载失败', 'error');
+    }
+  }
+
+  function discoverTabsHTML(active) {
+    return `<div class="pill-tabs discover-tabs">${DISCOVER_TABS.map(
+      (t) => `<button class="pill ${t.key === active ? 'active' : ''}" type="button" data-action="discover-tab" data-tab="${t.key}">${t.label}</button>`
+    ).join('')}</div>`;
+  }
+
+  function discoverShellHTML(tab, body) {
+    return `<div class="page-wrap discover-page">
+      <div class="page-head">
+        <div>
+          <div class="page-eyebrow">HONGGUO APP</div>
+          <h1 class="page-title">App 发现</h1>
+          <p class="page-sub">同步红果短剧 App 书城的找剧、真人剧与漫剧栏目，封面与内容来自 App 接口</p>
+        </div>
+        <div class="page-actions">
+          <button class="btn ghost" type="button" data-action="discover-refresh">${ICON('refresh')}<span>刷新</span></button>
+        </div>
+      </div>
+      ${discoverTabsHTML(tab)}
+      <div id="discover-body">${body}</div>
+    </div>`;
+  }
+
+  async function renderDiscover(force = false) {
+    const token = ++state.viewToken;
+    const tab = state.discoverTab || '8';
+    if (!force && state.discoverCache.has(tab)) {
+      renderDiscoverContent();
+      return;
+    }
+    setView(discoverShellHTML(tab, `<div class="loading-block"><span class="spinner"></span><span>正在加载 App 书城…</span></div>`));
+    try {
+      const data = await window.hongguo.api.getBookmall(tab);
+      if (token !== state.viewToken || state.page !== 'discover' || state.discoverTab !== tab) return;
+      state.discoverCache.set(tab, data);
+      renderDiscoverContent();
+    } catch (e) {
+      if (token !== state.viewToken || state.page !== 'discover' || state.discoverTab !== tab) return;
+      setView(
+        discoverShellHTML(
+          tab,
+          `<div class="error-state compact">
+            <div class="err-ico">${ICON('alert')}</div>
+            <div class="err-title">App 发现加载失败</div>
+            <div class="err-msg">${esc((e && e.message) || '未知错误')}</div>
+            <button class="btn primary" data-action="discover-refresh">${ICON('refresh')}<span>重试</span></button>
+          </div>`
+        )
+      );
+    }
+  }
+
+  function renderDiscoverContent() {
+    const tab = state.discoverTab || '8';
+    const data = state.discoverCache.get(tab);
+    if (!data) {
+      renderDiscover(true);
+      return;
+    }
+    const items = data.items || [];
+    let body = '';
+    if (!items.length) {
+      body = emptyState('film', '当前栏目暂无内容', 'App 书城这次没有返回可展示的短剧，可以刷新或切换栏目看看', '刷新', 'discover-refresh');
+    } else {
+      const groups = new Map();
+      for (const item of items) {
+        const key = item.module || '精选推荐';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+      if (groups.size > 1) {
+        body = Array.from(groups.entries())
+          .map(
+            ([name, list]) => `<section class="section discover-section">
+              <div class="section-head"><h2>${esc(name)}</h2><span class="section-sub">${list.length} 部</span></div>
+              <div class="card-grid">${list.map((item) => seriesCard(item)).join('')}</div>
+            </section>`
+          )
+          .join('');
+      } else {
+        body = `<section class="section"><div class="section-head"><h2>${esc(data.title || '精选推荐')}</h2><span class="section-sub">${items.length} 部</span></div><div class="card-grid">${items.map((item) => seriesCard(item)).join('')}</div></section>`;
+      }
+    }
+    setView(discoverShellHTML(tab, body));
+  }
+
+  function renderMe() {
+    const p = state.profile;
+    const logged = isLoggedIn();
+    const st = watchStatsSummary(state.stats);
+    const initial = logged ? String(p.nickname || '用').trim().slice(0, 1) || '用' : '访';
+    const avatarHTML =
+      logged && p.avatarUrl
+        ? `<img src="${esc(imgUrl(p.avatarUrl))}" alt="" loading="lazy" draggable="false" /><span>${esc(initial)}</span>`
+        : `<span>${esc(initial)}</span>`;
+    const favAcc = state.accountLib.favorites;
+    const likeAcc = state.accountLib.likes;
+    const hisAcc = state.accountLib.history;
+    const accKinds = ['favorites', 'likes', 'history'];
+    const accSlots = { favorites: favAcc, likes: likeAcc, history: hisAcc };
+    const anyLoading = accKinds.some((k) => accSlots[k].loading);
+    const allAccLoaded = accKinds.every((k) => accSlots[k].loaded);
+    const anyAccError = accKinds.some((k) => !!accSlots[k].error);
+    const accSummary = !logged
+      ? '登录后读取红果账号的收藏、喜欢与观看历史'
+      : anyAccError && !allAccLoaded
+        ? '部分账号数据读取失败，可点开重试或重新登录'
+        : allAccLoaded
+          ? '收藏、喜欢与观看历史来自官网登录账号'
+          : '正在同步官网账号数据…';
+
+    const accCard = (target, icon, title, slot) => {
+      let count = '—';
+      let sub = '点击查看';
+      let stateClass = '';
+      if (slot.loading && !slot.loaded) {
+        count = '…';
+        sub = '正在读取官网数据…';
+        stateClass = 'loading';
+      } else if (slot.loaded) {
+        count = `${slot.items.length}${slot.hasMore ? '+' : ''}`;
+        sub =
+          target === 'history'
+            ? slot.items.length
+              ? `已加载 ${slot.items.length} 部${slot.hasMore ? '，可继续加载' : ''}`
+              : '暂无账号观看历史'
+            : target === 'likes'
+              ? slot.items.length
+                ? `已加载 ${slot.items.length} 部${slot.hasMore ? '，可继续加载' : ''}`
+                : '暂无账号喜欢'
+              : slot.items.length
+                ? `已加载 ${slot.items.length} 部${slot.hasMore ? '，可继续加载' : ''}`
+                : '暂无账号收藏';
+        stateClass = 'ready';
+      } else if (slot.error) {
+        count = '—';
+        sub = slot.code === 'AUTH_REQUIRED' || /登录/.test(slot.error) ? '登录态已失效，点开重新登录' : '读取失败，点开重试';
+        stateClass = 'error';
+      }
+      return `<button class="me-acc-card ${stateClass}" type="button" data-action="me-open-account" data-target="${target}" title="打开${esc(title)}">
+        <span class="me-acc-top">
+          <span class="me-acc-ico me-acc-ico-${target}">${ICON(icon)}</span>
+          <span class="me-acc-arrow">${ICON('chevron-right')}</span>
+        </span>
+        <span class="me-acc-count">${esc(count)}</span>
+        <span class="me-acc-title">${esc(title)}</span>
+        <span class="me-acc-sub">${esc(sub)}</span>
+      </button>`;
+    };
+
+    const statItems = [
+      { icon: 'clock', value: fmtWatchDuration(st.todaySec), label: '今日观看' },
+      { icon: 'history', value: fmtWatchDuration(st.weekSec), label: '近 7 天' },
+      { icon: 'play', value: fmtWatchDuration(st.totalSec), label: '累计观看' },
+      { icon: 'spark', value: `${st.streak} 天`, label: '连续观看' },
+    ];
+
+    const activeDl = (state.downloads || []).filter((d) => ['queued', 'fetching', 'downloading', 'muxing'].includes(d.status)).length;
+    const dlSub = activeDl
+      ? `${activeDl} 个进行中 · 共 ${state.downloads.length} 个任务`
+      : state.downloads.length
+        ? `共 ${state.downloads.length} 个任务`
+        : '暂无下载任务';
+    const recent = (state.history || []).slice(0, 3);
+    const recentHTML = recent.length
+      ? `<div class="me-recent-grid">${recent
+          .map((h) => {
+            const pct = h.duration > 0 ? Math.min(100, (h.progress / h.duration) * 100) : 0;
+            return `<button class="me-recent-card" type="button" data-action="history-play" data-series-id="${esc(h.series_id)}" title="继续播放 ${esc(h.series_name)}">
+              <span class="me-recent-cover">${coverTag(h.series_cover, 'me-recent-img')}<span class="me-recent-play">${ICON('play')}</span></span>
+              <span class="me-recent-info">
+                <b class="me-recent-title">${esc(h.series_name)}</b>
+                <span class="me-recent-sub">第 ${h.item_index} 集 · 看到 ${fmtTime(h.progress)}</span>
+                <span class="me-recent-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
+                <span class="me-recent-cta"><span>继续播放</span>${ICON('chevron-right')}</span>
+              </span>
+            </button>`;
+          })
+          .join('')}</div>`
+      : `<div class="me-recent-empty">
+          <span class="me-recent-empty-ico">${ICON('play')}</span>
+          <div class="me-recent-empty-text"><b>还没有最近观看</b><span>开始播放任意短剧后，这里会显示续播入口。</span></div>
+          <button class="btn primary small" type="button" data-action="me-nav" data-page="shorts">去刷剧</button>
+        </div>`;
+
+    setView(`<div class="page-wrap me-page">
+      <div class="page-head me-page-head">
+        <div>
+          <h1 class="page-title">我的主页</h1>
+          <p class="page-sub">红果账号与本地观影中心</p>
+        </div>
+      </div>
+
+      <section class="me-hero me-hero-v2${logged ? '' : ' guest'}">
+        <div class="me-hero-glow me-hero-glow-a"></div>
+        <div class="me-hero-glow me-hero-glow-b"></div>
+        <div class="me-hero-main">
+          <div class="me-avatar-wrap">
+            <div class="me-avatar">${avatarHTML}</div>
+            <span class="me-avatar-dot${logged ? ' on' : ''}" title="${logged ? '已登录红果账号' : '未登录'}"></span>
+          </div>
+          <div class="me-identity">
+            <div class="me-name-row">
+              <span class="me-name">${logged ? esc(p.nickname || '红果用户') : '本地访客'}</span>
+              <span class="me-badge${logged ? ' on' : ' guest'}">${logged ? `${ICON('check')}<span>已登录</span>` : '<span>未登录</span>'}</span>
+            </div>
+            <div class="me-handle">${logged ? '红果账号 · 官网数据只读同步' : '登录红果账号，同步收藏、喜欢与观看历史'}</div>
+            <div class="me-sub">${logged ? '账号收藏、喜欢与观看历史来自官网登录态；本机播放记录、片单与下载仍单独保存。' : '未登录时，观看记录、片单与下载都保存在本机。'}</div>
+          </div>
+          <div class="me-actions">
+            ${
+              logged
+                ? `<button class="btn ghost" type="button" data-action="me-refresh-account" ${anyLoading ? 'disabled' : ''}>${ICON('refresh')}<span>${anyLoading ? '同步中…' : '刷新账号数据'}</span></button>
+                   <button class="btn ghost" type="button" data-action="auth-logout">${ICON('logout')}<span>退出登录</span></button>`
+                : `<button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>${state.authBusy ? '等待官方登录…' : '登录账号'}</span></button>`
+            }
+          </div>
+        </div>
+        <div class="me-stat-strip" title="本机观看统计，仅保存在此电脑">
+          ${statItems
+            .map(
+              (it) => `<div class="me-stat-cell">
+                <span class="me-stat-icon">${ICON(it.icon)}</span>
+                <span class="me-stat-copy"><b>${esc(it.value)}</b><span>${esc(it.label)}</span></span>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </section>
+
+      <section class="section me-section">
+        <div class="section-head me-section-head">
+          <div class="me-sec-title">
+            <h2>红果账号</h2>
+            <span class="section-sub">${esc(accSummary)}</span>
+          </div>
+          ${logged ? `<span class="me-sync-chip${anyLoading ? ' syncing' : ''}"><i></i>${anyLoading ? '同步中' : '官网只读同步'}</span>` : ''}
+        </div>
+        ${
+          logged
+            ? `<div class="me-acc-grid">
+                ${accCard('favorites', 'star', '账号收藏', favAcc)}
+                ${accCard('likes', 'heart', '账号喜欢', likeAcc)}
+                ${accCard('history', 'history', '账号观看历史', hisAcc)}
+              </div>`
+            : `<div class="me-login-card">
+                <span class="me-login-art">
+                  <span>${ICON('star')}</span><span>${ICON('heart')}</span><span>${ICON('history')}</span>
+                </span>
+                <div class="me-login-text">
+                  <b>登录后查看你的红果收藏、喜欢与观看历史</b>
+                  <span>使用手机验证码或红果 / 抖音 App 扫码登录，账号数据只读同步，不会修改官网内容。</span>
+                </div>
+                <button class="btn primary" type="button" data-action="auth-login" ${state.authBusy ? 'disabled' : ''}>${ICON('user')}<span>${state.authBusy ? '等待官方登录…' : '登录账号'}</span></button>
+              </div>`
+        }
+      </section>
+
+      <div class="me-lower">
+        <section class="me-panel me-local-panel">
+          <div class="me-panel-head">
+            <h2>本机与设置</h2>
+            <span>仅保存在此电脑</span>
+          </div>
+          <div class="me-menu">
+            <button class="me-menu-btn" type="button" data-action="me-open-local" data-page="favorites">
+              <span class="me-menu-ico">${ICON('star')}</span>
+              <span class="me-menu-text"><b>本机片单</b><span>${state.favorites.length ? `${state.favorites.length} 部已收藏` : '还没有本机收藏'}</span></span>
+              <span class="me-menu-arrow">${ICON('chevron-right')}</span>
+            </button>
+            <button class="me-menu-btn" type="button" data-action="me-open-local" data-page="history">
+              <span class="me-menu-ico">${ICON('history')}</span>
+              <span class="me-menu-text"><b>本机观看记录</b><span>${state.history.length ? `${state.history.length} 部 · 继续上次进度` : '暂无本机观看记录'}</span></span>
+              <span class="me-menu-arrow">${ICON('chevron-right')}</span>
+            </button>
+            <button class="me-menu-btn" type="button" data-action="me-nav" data-page="downloads">
+              <span class="me-menu-ico">${ICON('download')}</span>
+              <span class="me-menu-text"><b>下载管理</b><span>${esc(dlSub)}</span></span>
+              <span class="me-menu-arrow">${ICON('chevron-right')}</span>
+            </button>
+            <button class="me-menu-btn" type="button" data-action="settings">
+              <span class="me-menu-ico">${ICON('settings')}</span>
+              <span class="me-menu-text"><b>软件设置</b><span>播放、外观与存储</span></span>
+              <span class="me-menu-arrow">${ICON('chevron-right')}</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="me-panel me-recent-panel">
+          <div class="me-panel-head">
+            <h2>最近观看</h2>
+            ${
+              state.history.length
+                ? `<button class="me-link-btn" type="button" data-action="me-open-local" data-page="history"><span>全部 ${state.history.length} 部</span>${ICON('chevron-right')}</button>`
+                : '<span>本机播放进度</span>'
+            }
+          </div>
+          ${recentHTML}
+        </section>
+      </div>
+    </div>`);
+
+    if (logged) {
+      for (const kind of accKinds) {
+        const slot = state.accountLib[kind];
+        if (!slot.loaded && !slot.loading && !slot.error) setTimeout(() => loadAccountLibrary(kind), 0);
+      }
+    }
+  }
+
+  function renderCastItems(list) {
+    if (!list || !list.length) return '<div class="muted cast-empty">暂无演职员信息</div>';
+    return list
+      .map(
+        (c) => `<button class="cast-card" type="button" data-action="open-creator" data-user-id="${esc(c.user_id)}" data-name="${esc(c.name)}" title="查看 ${esc(c.name)} 的主页">
+          <span class="cast-avatar">${c.avatar ? `<img class="cast-avatar-img" src="${esc(imgUrl(c.avatar))}" alt="" loading="lazy" draggable="false" />` : `<span class="cast-avatar-ph">${ICON('user')}</span>`}</span>
+          <span class="cast-info">
+            <span class="cast-name">${esc(c.name)}</span>
+            <span class="cast-role">${esc(c.role || '主创')}</span>
+          </span>
+          <span class="cast-arrow">${ICON('chevron-right')}</span>
+        </button>`
+      )
+      .join('');
+  }
+
+  function updateDetailCast(seriesId, list) {
+    if (state.page !== 'detail' || String(state.params.seriesId) !== String(seriesId)) return;
+    const box = $('#detail-cast');
+    if (box) box.innerHTML = renderCastItems(list);
+  }
+
+  function loadDetailCast(seriesId) {
+    const key = String(seriesId || '');
+    if (!key) return;
+    if (state.detailCastCache.has(key)) {
+      updateDetailCast(key, state.detailCastCache.get(key));
+      return;
+    }
+    window.hongguo.api
+      .getCreators(key)
+      .then((res) => {
+        const items = (res && res.items) || [];
+        state.detailCastCache.set(key, items);
+        updateDetailCast(key, items);
+      })
+      .catch(() => {
+        state.detailCastCache.set(key, []);
+        updateDetailCast(key, []);
+      });
+  }
+
+  /* ---------------- 红果账号收藏 / 喜欢 / 观看历史 ---------------- */
+
+  function resetAccountLibrary() {
+    state.accountLib = {
+      favorites: newAccountSlot(),
+      likes: newAccountSlot(),
+      history: newAccountSlot(),
+    };
+  }
+
+  function rerenderAccountViews() {
+    const page = state.page;
+    const y = els.view ? els.view.scrollTop : 0;
+    if (page === 'favorites') renderFavorites();
+    else if (page === 'history') renderHistory();
+    else if (page === 'me') renderMe();
+    if (els.view && page === state.page) els.view.scrollTop = y;
+  }
+
+  function fmtAccountTime(ms) {
+    const n = Number(ms);
+    if (!n || !Number.isFinite(n)) return '';
+    const d = new Date(n);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return d.getFullYear() === now.getFullYear() ? `${mm}-${dd} ${hh}:${mi}` : `${d.getFullYear()}-${mm}-${dd}`;
+  }
+
+  function accountErrorHTML(kind, slot) {
+    const auth = slot.code === 'AUTH_REQUIRED' || /登录态已失效|请先登录红果账号|重新登录红果账号/.test(String(slot.error || ''));
+    return `<div class="error-state compact account-error">
+      <div class="err-ico">${ICON(auth ? 'user' : 'alert')}</div>
+      <div class="err-title">${auth ? '需要重新登录红果账号' : '账号数据加载失败'}</div>
+      <div class="err-msg">${esc(slot.error || '请稍后重试')}</div>
+      <div class="account-error-actions">
+        ${auth ? `<button class="btn primary" type="button" data-action="auth-login">${ICON('user')}<span>重新登录</span></button>` : ''}
+        <button class="btn ghost" type="button" data-action="account-refresh" data-kind="${esc(kind)}">${ICON('refresh')}<span>重试</span></button>
+      </div>
+    </div>`;
+  }
+
+  function accountFooterHTML(kind, slot) {
+    if (!slot.loaded) return '';
+    const bits = [];
+    if (slot.moreError) {
+      bits.push(`<div class="account-more-error"><span>${esc(slot.moreError)}</span><button class="btn small ghost" type="button" data-action="account-more" data-kind="${esc(kind)}">重试</button></div>`);
+    } else if (slot.hasMore) {
+      bits.push(`<div class="load-more-wrap"><button class="btn ghost" type="button" data-action="account-more" data-kind="${esc(kind)}" ${slot.loading ? 'disabled' : ''}>${ICON('refresh')}<span>${slot.loading ? '正在加载…' : '加载更多'}</span></button></div>`);
+    } else if (slot.items.length) {
+      bits.push('<div class="account-end-note">已显示账号中的全部内容</div>');
+    }
+    if (slot.unavailable > 0) {
+      bits.push(`<div class="account-end-note">另有 ${slot.unavailable} 条内容资料暂不可用</div>`);
+    }
+    return bits.length ? `<div class="account-list-foot">${bits.join('')}</div>` : '';
+  }
+
+  async function loadAccountLibrary(kind, options = {}) {
+    const slot = state.accountLib[kind];
+    if (!slot || !isLoggedIn() || slot.loading) return;
+    if (options.more) {
+      if (!slot.loaded || !slot.hasMore) return;
+    } else if (slot.loaded && !options.force) {
+      return;
+    }
+    if (!options.more && options.force) {
+      slot.items = [];
+      slot.loaded = false;
+      slot.hasMore = false;
+      slot.nextOffset = 0;
+      slot.unavailable = 0;
+    }
+    slot.loading = true;
+    slot.error = '';
+    slot.moreError = '';
+    slot.code = '';
+    const token = ++slot.token;
+    rerenderAccountViews();
+    try {
+      const apiFn =
+        kind === 'history'
+          ? window.hongguo.account.getHistory
+          : kind === 'likes'
+            ? window.hongguo.account.getLikes
+            : window.hongguo.account.getFavorites;
+      const offset = options.more ? slot.nextOffset : 0;
+      const res = await apiFn({ offset, count: 20 });
+      if (token !== slot.token) return;
+      const incoming = Array.isArray(res && res.items) ? res.items : [];
+      const seen = new Set((options.more ? slot.items : []).map((x) => String(x.series_id)));
+      if (!options.more) slot.items = [];
+      for (const item of incoming) {
+        if (!item || !item.series_id) continue;
+        const key = String(item.series_id);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        slot.items.push(item);
+      }
+      slot.loaded = true;
+      slot.hasMore = !!(res && res.hasMore);
+      slot.nextOffset = Number(res && res.nextOffset) || 0;
+      slot.unavailable = Number(res && res.unavailable) || 0;
+      slot.error = '';
+      slot.moreError = '';
+      slot.code = '';
+    } catch (e) {
+      if (token !== slot.token) return;
+      const msg = (e && e.message) || '账号数据加载失败';
+      if (options.more && slot.items.length) {
+        slot.moreError = msg;
+      } else {
+        slot.error = msg;
+        slot.code = (e && e.code) || (/登录态已失效|请先登录红果账号|重新登录红果账号/.test(msg) ? 'AUTH_REQUIRED' : '');
+        slot.loaded = false;
+        slot.items = [];
+      }
+    } finally {
+      if (token === slot.token) {
+        slot.loading = false;
+        rerenderAccountViews();
+      }
+    }
+  }
+
+  /* ---------------- 历史记录 ---------------- */
+
+  function accountHistoryCardHTML(h) {
+    const ep = Math.max(1, Math.floor(Number(h.item_index) || 1));
+    const pos = Number(h.progress) || 0;
+    const time = fmtAccountTime(h.updated_at);
+    const subParts = [`第 ${ep} 集`];
+    if (pos > 0.5) subParts.push(`看到 ${fmtTime(pos)}`);
+    if (h.clamped_to_max) subParts.push('已到当前最大集数');
+    return `<div class="history-card account-history-card">
+      <div class="hc-cover" data-action="account-history-play" data-series-id="${esc(h.series_id)}">${coverTag(h.series_cover, 'hc-img')}<span class="hc-play">${ICON('play')}</span></div>
+      <div class="hc-info">
+        <div class="hc-title" title="${esc(h.series_name)}">${esc(h.series_name)}</div>
+        <div class="hc-sub">${esc(subParts.join(' · '))}${time ? ` · ${esc(time)}` : ''}</div>
+        <div class="hc-actions">
+          <button class="btn small primary" data-action="account-history-play" data-series-id="${esc(h.series_id)}">${ICON('play')}<span>继续播放</span></button>
+          <span class="account-readonly-tag">官网账号</span>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderHistory() {
+    const list = state.history;
+    const logged = isLoggedIn();
+    const tab = logged && state.historyTab === 'account-history' ? 'account-history' : 'local';
+    const acc = state.accountLib.history;
+    const accCount = acc.loaded ? `${acc.items.length}${acc.hasMore ? '+' : ''}` : acc.loading ? '…' : '';
+    const tabsHTML = logged
+      ? `<div class="pill-tabs account-tabs">
+          <button class="pill ${tab === 'account-history' ? 'active' : ''}" type="button" data-action="history-tab" data-tab="account-history">账号观看历史${accCount ? ` (${accCount})` : ''}</button>
+          <button class="pill ${tab === 'local' ? 'active' : ''}" type="button" data-action="history-tab" data-tab="local">本机记录 (${list.length})</button>
+        </div>
+        <div class="account-source-note">账号观看历史来自红果官网登录账号，仅读取展示，不会修改官网记录；本机播放进度仍按本机单独保存。</div>`
+      : '';
+
+    const st = watchStatsSummary(state.stats);
+    const statsHTML = `<section class="watch-stats">
+      <div class="stats-row">
+        <div class="stat-card"><span class="stat-label">今日观看</span><strong>${fmtWatchDuration(st.todaySec)}</strong></div>
+        <div class="stat-card"><span class="stat-label">近 7 天</span><strong>${fmtWatchDuration(st.weekSec)}</strong></div>
+        <div class="stat-card"><span class="stat-label">累计观看</span><strong>${fmtWatchDuration(st.totalSec)}</strong></div>
+        <div class="stat-card"><span class="stat-label">连续观看</span><strong>${st.streak} 天</strong></div>
+      </div>
+      <div class="heat-card">
+        <div class="heat-head"><span>近 16 周观看统计</span><small>按本地时间记录，仅保存在本机</small></div>
+        <div class="heat-grid">${st.heat.map((c) => `<span class="heat-cell l${c.level}" title="${esc(c.label)}"></span>`).join('')}</div>
+      </div>
+    </section>`;
+
+    if (tab === 'account-history') {
+      let body = '';
+      if (acc.error) {
+        body = accountErrorHTML('history', acc);
+      } else if (!acc.loaded) {
+        if (!acc.loading) setTimeout(() => loadAccountLibrary('history'), 0);
+        body = renderLoadingBlock('正在读取红果账号观看历史…');
+      } else if (!acc.items.length) {
+        body = `<div class="empty-state">
+          <div class="empty-ico">${ICON('history')}</div>
+          <div class="empty-title">账号观看历史为空</div>
+          <div class="empty-desc">在红果短剧 App 或官网观看过的剧集，会同步显示在这里。</div>
+          <button class="btn primary" type="button" data-action="account-refresh" data-kind="history">${ICON('refresh')}<span>刷新</span></button>
+        </div>`;
+      } else {
+        body = `<div class="history-grid">${acc.items.map(accountHistoryCardHTML).join('')}</div>${accountFooterHTML('history', acc)}`;
+      }
+      setView(`<div class="page-wrap">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">观看记录</h1>
+            <p class="page-sub">${acc.loaded ? `红果官网账号同步 · 已加载 ${acc.items.length} 部${acc.hasMore ? '，可继续加载' : ''}` : '红果官网账号同步 · 读取中'}</p>
+          </div>
+          <button class="btn ghost" type="button" data-action="account-refresh" data-kind="history" ${acc.loading ? 'disabled' : ''}>${ICON('refresh')}<span>刷新</span></button>
+        </div>
+        ${tabsHTML}
+        ${statsHTML}
+        ${body}
+      </div>`);
+      return;
+    }
+
+    const content = list.length
+      ? `<div class="history-grid">${list
+          .map((h) => {
+            const pct = h.duration > 0 ? Math.min(100, (h.progress / h.duration) * 100) : 0;
+            return `<div class="history-card">
+              <div class="hc-cover" data-action="history-play" data-series-id="${esc(h.series_id)}">${coverTag(h.series_cover, 'hc-img')}<span class="hc-play">${ICON('play')}</span></div>
+              <div class="hc-info">
+                <div class="hc-title" title="${esc(h.series_name)}">${esc(h.series_name)}</div>
+                <div class="hc-sub">第 ${h.item_index} 集 · 看到 ${fmtTime(h.progress)}${h.duration ? ' / ' + fmtTime(h.duration) : ''}</div>
+                <div class="hc-bar"><div class="hc-bar-in" style="width:${pct.toFixed(1)}%"></div></div>
+                <div class="hc-actions">
+                  <button class="btn small primary" data-action="history-play" data-series-id="${esc(h.series_id)}">${ICON('play')}<span>继续播放</span></button>
+                  <button class="btn small ghost" data-action="history-remove" data-series-id="${esc(h.series_id)}">${ICON('trash')}<span>删除</span></button>
+                </div>
+              </div>
+            </div>`;
+          })
+          .join('')}</div>`
+      : emptyState('history', '还没有观看记录', '播放任意一集后，这里会自动保存进度', '去首页看看', 'go-home');
+
+    setView(`<div class="page-wrap">
+      <div class="page-head">
+        <div><h1 class="page-title">观看记录</h1><p class="page-sub">${list.length ? `本机共 ${list.length} 部，进度自动保存在本地` : '本地保存，不上传'}</p></div>
+        ${list.length ? `<button class="btn ghost" data-action="history-clear">${ICON('trash')}<span>清空记录</span></button>` : ''}
+      </div>
+      ${tabsHTML}
+      ${statsHTML}
+      ${content}
+    </div>`);
+  }
+
+  function renderFavorites() {
+    const localList = state.favorites || [];
+    const logged = isLoggedIn();
+    const validTabs = ['account-favorites', 'account-likes', 'local'];
+    const tab = logged && validTabs.includes(state.favoritesTab) && state.favoritesTab !== 'local' ? state.favoritesTab : 'local';
+    const favAcc = state.accountLib.favorites;
+    const likeAcc = state.accountLib.likes;
+    const countLabel = (slot) => (slot.loaded ? `${slot.items.length}${slot.hasMore ? '+' : ''}` : slot.loading ? '…' : '');
+    const tabsHTML = logged
+      ? `<div class="pill-tabs account-tabs">
+          <button class="pill ${tab === 'account-favorites' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="account-favorites">账号收藏${countLabel(favAcc) ? ` (${countLabel(favAcc)})` : ''}</button>
+          <button class="pill ${tab === 'account-likes' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="account-likes">账号喜欢${countLabel(likeAcc) ? ` (${countLabel(likeAcc)})` : ''}</button>
+          <button class="pill ${tab === 'local' ? 'active' : ''}" type="button" data-action="favorites-tab" data-tab="local">本机片单 (${localList.length})</button>
+        </div>
+        <div class="account-source-note">账号收藏与喜欢来自红果官网登录账号，仅读取展示，不会修改官网数据；本机片单仍可自由收藏。</div>`
+      : '';
+
+    if (tab !== 'local') {
+      const kind = tab === 'account-likes' ? 'likes' : 'favorites';
+      const slot = state.accountLib[kind];
+      const title = kind === 'likes' ? '账号喜欢' : '账号收藏';
+      let body = '';
+      if (slot.error) {
+        body = accountErrorHTML(kind, slot);
+      } else if (!slot.loaded) {
+        if (!slot.loading) setTimeout(() => loadAccountLibrary(kind), 0);
+        body = renderLoadingBlock(`正在读取红果账号${title.slice(2)}…`);
+      } else if (!slot.items.length) {
+        body = `<div class="empty-state">
+          <div class="empty-ico">${ICON(kind === 'likes' ? 'heart' : 'star')}</div>
+          <div class="empty-title">账号${title.slice(2)}为空</div>
+          <div class="empty-desc">在红果短剧 App 或官网${kind === 'likes' ? '点赞' : '收藏'}的短剧，会同步显示在这里。</div>
+          <button class="btn primary" type="button" data-action="account-refresh" data-kind="${kind}">${ICON('refresh')}<span>刷新</span></button>
+        </div>`;
+      } else {
+        const cards = slot.items.map((f) =>
+          seriesCard({
+            series_id: f.series_id,
+            name: f.series_name,
+            cover: f.series_cover || '',
+            tags: f.tags || [],
+            right_text: f.right_text || (f.episode_cnt ? `全${f.episode_cnt}集` : ''),
+          })
+        );
+        body = `<div class="card-grid">${cards.join('')}</div>${accountFooterHTML(kind, slot)}`;
+      }
+      setView(`<div class="page-wrap">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">我的片单</h1>
+            <p class="page-sub">${slot.loaded ? `红果官网账号${title.slice(2)} · 已加载 ${slot.items.length} 部${slot.hasMore ? '，可继续加载' : ''}` : `红果官网账号${title.slice(2)} · 只读同步`}</p>
+          </div>
+          <button class="btn ghost" type="button" data-action="account-refresh" data-kind="${kind}" ${slot.loading ? 'disabled' : ''}>${ICON('refresh')}<span>刷新</span></button>
+        </div>
+        ${tabsHTML}
+        ${body}
+      </div>`);
+      return;
+    }
+
+    const cards = localList.map((f) =>
+      seriesCard(
+        {
+          series_id: f.series_id,
+          name: f.series_name,
+          cover: f.series_cover || '',
+          tags: f.tags || [],
+          right_text: f.right_text || '',
+        },
+        { removeFav: true }
+      )
+    );
+    setView(`<div class="page-wrap">
+      <div class="page-head">
+        <div><h1 class="page-title">我的片单</h1><p class="page-sub">${localList.length ? `本机共收藏 ${localList.length} 部短剧，点击即可进入详情` : '本机收藏的短剧会出现在这里'}</p></div>
+      </div>
+      ${tabsHTML}
+      ${
+        localList.length
+          ? `<div class="card-grid">${cards.join('')}</div>`
+          : emptyState('star', '片单还是空的', '在剧集详情页点击“收藏”，就能在这里快速找到', '去首页看看', 'go-home')
+      }
+    </div>`);
+  }
+
+  /* ---------------- 下载管理 ---------------- */
+
+  function downloadStatusLabel(t) {
+    return (
+      {
+        queued: '排队中',
+        fetching: '解析地址',
+        downloading: '下载并解密',
+        muxing: '合成 MP4',
+        done: '已完成',
+        error: '失败',
+      }[t.status] || t.status
+    );
+  }
+
+  function renderDownloads() {
+    const list = state.downloads;
+    const active = list.filter((t) => ['queued', 'fetching', 'downloading', 'muxing'].includes(t.status));
+    const finished = list.filter((t) => !['queued', 'fetching', 'downloading', 'muxing'].includes(t.status));
+    const cards = [];
+    for (const t of [...active, ...finished]) {
+      const isActive = active.includes(t);
+      const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
+      const fileName = t.filePath ? t.filePath.split(/[\\/]/).pop() : '';
+      cards.push(`<div class="dl-card">
+        <div class="dl-cover">${coverTag(t.cover, 'dl-img')}</div>
+        <div class="dl-main">
+          <div class="dl-top"><span class="dl-title">${esc(t.seriesName)}</span><span class="dl-chip ${t.status}">${downloadStatusLabel(t)}</span></div>
+          <div class="dl-sub">第 ${t.episodeNo} 集 · ${esc(t.definition)}${t.status === 'done' ? ' · ' + fmtSize(t.size) : ''}${fileName ? ' · ' + esc(fileName) : ''}</div>
+          ${isActive ? `<div class="dl-bar"><div class="dl-bar-in" style="width:${pct}%"></div></div><div class="dl-msg">${esc(t.message || '处理中…')}</div>` : ''}
+          ${t.status === 'error' ? `<div class="dl-msg err">${ICON('alert')}<span>${esc(t.error || '下载失败')}</span></div>` : ''}
+        </div>
+        <div class="dl-actions">
+          ${
+            t.status === 'done'
+              ? `<button class="btn small primary" data-action="dl-open-file" data-id="${t.id}">${ICON('play')}<span>播放文件</span></button>
+                 <button class="btn small ghost" data-action="dl-open-folder" data-id="${t.id}">${ICON('folder')}<span>打开目录</span></button>`
+              : ''
+          }
+          ${
+            isActive
+              ? `<span class="dl-working"><span class="spinner small"></span>${pct}%</span>`
+              : `<button class="btn small ghost" data-action="dl-remove" data-id="${t.id}">${ICON('trash')}<span>移除</span></button>`
+          }
+        </div>
+      </div>`);
+    }
+
+    setView(`<div class="page-wrap">
+      <div class="page-head">
+        <div><h1 class="page-title">下载管理</h1><p class="page-sub">下载后自动解密并保存为标准 MP4，保存在本地 data/downloads</p></div>
+        ${finished.length ? `<button class="btn ghost" data-action="dl-clear">${ICON('trash')}<span>清空记录</span></button>` : ''}
+      </div>
+      ${
+        list.length
+          ? `<div class="dl-list">${cards.join('')}</div>`
+          : emptyState('download', '还没有下载任务', '在播放页点击“下载”按钮即可离线保存本集', '去首页看看', 'go-home')
+      }
+    </div>`);
+  }
+
+  function updateDownloadBadge() {
+    const n = state.downloads.filter((t) => ['queued', 'fetching', 'downloading', 'muxing'].includes(t.status)).length;
+    const badge = els.downloadBadge;
+    if (!badge) return;
+    if (n > 0) {
+      badge.textContent = String(n);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  /* ---------------- 播放器 ---------------- */
+
+  function showPlayerView() {
+    els.view.classList.add('hidden');
+    if (els.shortsView) els.shortsView.classList.add('hidden');
+    els.playerView.classList.remove('hidden');
+  }
+
+  let speedSaveTimer = null;
+  function updateSpeedUI(rate) {
+    const r = Math.min(3, Math.max(0.5, Number(rate) || 1));
+    const label = `${r.toFixed(2)}x`;
+    const btn = $('#btn-rate');
+    if (btn) btn.textContent = label;
+    const val = $('#speed-value');
+    if (val) val.textContent = label;
+    const range = $('#speed-range');
+    if (range && document.activeElement !== range) range.value = String(r);
+    $$('.speed-presets button').forEach((b) => b.classList.toggle('active', Math.abs(Number(b.dataset.speed) - r) < 0.005));
+  }
+
+  function setPlaybackRate(rate, persist = true) {
+    const r = Math.min(3, Math.max(0.5, Math.round((Number(rate) || 1) * 100) / 100));
+    if (els.video) els.video.playbackRate = r;
+    state.settings.playbackRate = r;
+    state.player && (state.player.playbackRate = r);
+    updateSpeedUI(r);
+    if (persist) {
+      clearTimeout(speedSaveTimer);
+      speedSaveTimer = setTimeout(() => {
+        window.hongguo.settings.set({ playbackRate: r }).catch(() => {});
+      }, 250);
+    }
+  }
+
+  function bindSpeedPanel() {
+    const btn = $('#btn-rate');
+    const pop = $('#speed-pop');
+    if (!btn || !pop) return;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pop.classList.toggle('hidden');
+    });
+    const range = $('#speed-range');
+    const minus = $('#speed-minus');
+    const plus = $('#speed-plus');
+    const apply = (v) => setPlaybackRate(v, true);
+    if (range) {
+      range.addEventListener('input', () => apply(range.value));
+      range.addEventListener('change', () => apply(range.value));
+    }
+    if (minus) minus.addEventListener('click', () => apply((Number(state.settings.playbackRate) || 1) - 0.01));
+    if (plus) plus.addEventListener('click', () => apply((Number(state.settings.playbackRate) || 1) + 0.01));
+    $$('.speed-presets button').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        apply(Number(b.dataset.speed));
+      });
+    });
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', () => pop.classList.add('hidden'));
+    updateSpeedUI(state.settings.playbackRate || 1);
+  }
+
+  function initPlayerOnce() {
+    if (state.msePlayer) return;
+    state.danmakuLayer = new window.DanmakuLayer(els.danmakuLayer);
+    state.msePlayer = new window.MsePlayer(els.video, {
+      onStatus: handlePlayerStatus,
+      onMeta: handlePlayerMeta,
+      onError: (err) => {
+        const msg = friendlyPlayError(err);
+        showToast(msg, 'error');
+      },
+      onReady: () => {
+        saveHistoryProgress(true);
+      },
+    });
+
+    const v = els.video;
+    v.addEventListener('timeupdate', () => {
+      updatePlayerProgressUI();
+      saveHistoryProgress(false);
+      const now = performance.now();
+      if (!v.paused && !v.ended && state.page === 'player' && state.lastWatchTick) {
+        const dt = Math.min(1.5, Math.max(0, (now - state.lastWatchTick) / 1000));
+        state.pendingWatchSec += dt;
+        if (state.pendingWatchSec >= 5) flushWatchStats();
+      }
+      state.lastWatchTick = now;
+    });
+    v.addEventListener('play', () => {
+      state.lastWatchTick = performance.now();
+      updatePlayIcon();
+    });
+    v.addEventListener('pause', () => {
+      state.lastWatchTick = 0;
+      flushWatchStats();
+      updatePlayIcon();
+      saveHistoryProgress(true);
+    });
+    v.addEventListener('ended', () => {
+      state.lastWatchTick = 0;
+      flushWatchStats();
+      handleVideoEnded();
+    });
+    v.addEventListener('volumechange', () => updateVolumeUI());
+    v.addEventListener('loadedmetadata', () => {
+      updatePlayerProgressUI();
+      syncDanmakuBox();
+    });
+    v.addEventListener('resize', syncDanmakuBox);
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => syncDanmakuBox());
+      ro.observe(els.video);
+      ro.observe(els.playerStage);
+    }
+    window.addEventListener('resize', syncDanmakuBox);
+    document.addEventListener('fullscreenchange', () => {
+      syncDanmakuBox();
+      setTimeout(syncDanmakuBox, 120);
+    });
+    v.addEventListener('click', () => {
+      if (state.msePlayer && state.player && state.player.meta) state.msePlayer.toggle();
+    });
+    v.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      if (state.msePlayer && state.player && state.player.meta) state.msePlayer.toggle();
+    });
+
+    // 控制按钮
+    $('#btn-play').addEventListener('click', () => state.msePlayer && state.msePlayer.toggle());
+    $('#btn-prev').addEventListener('click', () => switchEpisodeRelative(-1));
+    $('#btn-next').addEventListener('click', () => switchEpisodeRelative(1));
+    $('#btn-danmaku').addEventListener('click', toggleDanmaku);
+    $('#btn-mute').addEventListener('click', () => {
+      const v = els.video;
+      v.muted = !v.muted;
+      if (!v.muted && v.volume === 0) v.volume = 0.5;
+    });
+    $('#player-volume').addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      els.video.volume = val;
+      els.video.muted = val <= 0.001;
+      updateVolumeUI();
+      saveVolumeSetting(val);
+    });
+    bindSpeedPanel();
+    $('#sel-def').addEventListener('change', (e) => {
+      const p = state.player;
+      if (!p) return;
+      const def = e.target.value;
+      const t = els.video.currentTime || 0;
+      switchEpisode(p.index, { startTime: t, autoplay: true, definition: def });
+    });
+    $('#btn-download').addEventListener('click', downloadCurrentEpisode);
+    $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
+    $('#player-back').addEventListener('click', goBack);
+    els.playerLoading.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-player-action="retry"]');
+      if (!btn || !state.player) return;
+      switchEpisode(state.player.index, { startTime: els.video.currentTime || 0, autoplay: true });
+    });
+
+    // 进度条拖动
+    const wrap = els.progressWrap;
+    const ratioFromEvent = (ev) => {
+      const rect = wrap.getBoundingClientRect();
+      const x = Math.max(0, Math.min(ev.clientX - rect.left, rect.width));
+      return rect.width > 0 ? x / rect.width : 0;
+    };
+    const seekPreview = (ratio, clientX) => {
+      const p = state.player;
+      if (!p || !p.meta) return;
+      const dur = p.meta.duration || 0;
+      const t = ratio * dur;
+      els.progressPlayed.style.width = `${ratio * 100}%`;
+      els.progressThumb.style.left = `${ratio * 100}%`;
+      els.progressTip.textContent = fmtTime(t);
+      els.progressTip.style.left = `${ratio * 100}%`;
+      els.progressTip.classList.add('show');
+    };
+    wrap.addEventListener('pointerdown', (e) => {
+      const p = state.player;
+      if (!p || !p.meta) return;
+      state.loadingDrag = true;
+      wrap.setPointerCapture(e.pointerId);
+      seekPreview(ratioFromEvent(e), e.clientX);
+    });
+    wrap.addEventListener('pointermove', (e) => {
+      const p = state.player;
+      if (!p || !p.meta) return;
+      const r = ratioFromEvent(e);
+      if (state.loadingDrag) seekPreview(r, e.clientX);
+      else {
+        els.progressTip.textContent = fmtTime(r * (p.meta.duration || 0));
+        els.progressTip.style.left = `${r * 100}%`;
+        els.progressTip.classList.add('show');
+      }
+    });
+    wrap.addEventListener('pointerleave', () => {
+      if (!state.loadingDrag) els.progressTip.classList.remove('show');
+    });
+    wrap.addEventListener('pointerup', (e) => {
+      if (!state.loadingDrag) return;
+      state.loadingDrag = false;
+      wrap.releasePointerCapture(e.pointerId);
+      els.progressTip.classList.remove('show');
+      const p = state.player;
+      if (!p || !p.meta) return;
+      const target = ratioFromEvent(e) * (p.meta.duration || 0);
+      if (state.msePlayer) state.msePlayer.seek(target);
+    });
+
+    // 侧栏 tab
+    $$('.ps-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!state.player) return;
+        state.player.sideTab = btn.dataset.psTab;
+        $$('.ps-tab').forEach((b) => b.classList.toggle('active', b === btn));
+        renderSidePanel();
+      });
+    });
+
+    // 侧栏选集 / 评论点击
+    els.psContent.addEventListener('click', (e) => {
+      const btn = e.target.closest(
+        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"]'
+      );
+      if (!btn || !state.player) return;
+      const p = state.player;
+      if (btn.dataset.action === 'player-comments-more') {
+        requestPlayerComments(p, { append: true });
+        return;
+      }
+      if (btn.dataset.action === 'player-comments-retry') {
+        requestPlayerComments(p, { append: false });
+        return;
+      }
+      if (btn.dataset.action === 'player-range') {
+        p.epRangeStart = clampEpisodeRange(Number(btn.dataset.start), p.episodes.length);
+        renderSidePanel();
+        return;
+      }
+      const idx = Number(btn.dataset.epIndex);
+      const freeCount = freeCountFor(p.series, p.episodes);
+      if (!p.episodes[idx].item_id || idx + 1 > freeCount) {
+        showRestrictedToast(idx + 1, freeCount);
+        return;
+      }
+      if (idx === p.index && p.meta) return;
+      switchEpisode(idx, { startTime: 0, autoplay: true });
+    });
+
+    document.addEventListener('fullscreenchange', () => {
+      const icon = $('#icon-fullscreen');
+      if (icon) icon.innerHTML = document.fullscreenElement ? ICON('exitfullscreen') : ICON('fullscreen');
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (state.page !== 'player' || !state.player || !state.player.meta) return;
+      if (state.modalConfirm || $('#modal-root').children.length) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        state.msePlayer.toggle();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        state.msePlayer.seek((els.video.currentTime || 0) - 5);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        state.msePlayer.seek((els.video.currentTime || 0) + 5);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        els.video.volume = Math.min(1, els.video.volume + 0.05);
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        els.video.volume = Math.max(0, els.video.volume - 0.05);
+      } else if (e.code === 'KeyF') {
+        toggleFullscreen();
+      } else if (e.code === 'Escape' && !document.fullscreenElement) {
+        goBack();
+      }
+    });
+  }
+
+  async function openPlayer({ series, episodes, index = 0, startTime = 0, autoplay = true, definition, entry }) {
+    if (!series || !episodes || !episodes.length) return;
+    const def = ['720p', '480p', '360p'].includes(definition) ? definition : '720p';
+    state.player = {
+      series,
+      episodes,
+      index: Math.max(0, Math.min(index, episodes.length - 1)),
+      startTime: Number(startTime) || 0,
+      autoplay: autoplay !== false,
+      definition: def,
+      entry: entry || null,
+      meta: null,
+      sideTab: 'eps',
+      epRangeStart: clampEpisodeRange(Math.max(0, Math.min(index, episodes.length - 1)), episodes.length),
+      danmakuEnabled: !!state.settings.danmaku,
+      danmakuItems: [],
+      comments: null,
+      commentToken: 0,
+      loadToken: 0,
+      lastHistorySave: 0,
+    };
+    navigate('player', { seriesId: series.series_id }, { push: true });
+  }
+
+  function enterPlayer() {
+    if (!state.player) {
+      navigateRoot('home');
+      return;
+    }
+    initPlayerOnce();
+    showPlayerView();
+    syncDanmakuBox();
+    requestAnimationFrame(syncDanmakuBox);
+    const p = state.player;
+    els.selDef.value = p.definition;
+    const savedRate = Math.min(3, Math.max(0.5, Number(state.settings.playbackRate) || 1));
+    setPlaybackRate(savedRate, false);
+    state.lastWatchTick = performance.now();
+    els.video.volume = Number(state.settings.volume);
+    els.video.muted = false;
+    updateVolumeUI();
+    updatePlayIcon();
+    applyDanmakuVisibility();
+    populatePlayerHeader();
+    renderSidePanel();
+    resetPlayerProgressUI();
+    startPlayerTimer();
+    startCurrentLoad();
+  }
+
+  function startPlayerTimer() {
+    if (state.playerTimer) clearInterval(state.playerTimer);
+    state.playerTimer = setInterval(() => {
+      if (state.page === 'player') updatePlayerProgressUI();
+    }, 400);
+  }
+
+  function populatePlayerHeader() {
+    const p = state.player;
+    if (!p) return;
+    const ep = p.episodes[p.index];
+    els.playerSeriesName.textContent = p.series.name;
+    els.playerEpisodeName.textContent = `第 ${p.index + 1} 集 / 共 ${p.episodes.length} 集${ep && ep.summary ? ' · ' + ep.summary.slice(0, 40) : ''}`;
+    document.title = `${p.series.name} 第 ${p.index + 1} 集 - 红果短剧桌面版`;
+  }
+
+  function applyDanmakuVisibility() {
+    const p = state.player;
+    const on = p && p.danmakuEnabled;
+    els.danmakuLayer.classList.toggle('off', !on);
+    els.btnDanmaku.classList.toggle('active', !!on);
+  }
+
+  // 把弹幕层精确对齐到视频画面区域，避开标题栏、底部控制条和两侧黑边
+  function syncDanmakuBox() {
+    const stage = els.playerStage;
+    const v = els.video;
+    const layer = els.danmakuLayer;
+    if (!stage || !v || !layer) return;
+    const sr = stage.getBoundingClientRect();
+    const vr = v.getBoundingClientRect();
+    if (vr.width < 4 || vr.height < 4) return;
+    const topPad = Math.min(64, vr.height * 0.09);
+    const bottomPad = Math.min(104, vr.height * 0.16);
+    layer.style.left = `${Math.max(0, vr.left - sr.left)}px`;
+    layer.style.top = `${Math.max(0, vr.top - sr.top + topPad)}px`;
+    layer.style.width = `${Math.min(vr.width, sr.width)}px`;
+    layer.style.height = `${Math.max(40, vr.height - topPad - bottomPad)}px`;
+    layer.style.right = 'auto';
+    layer.style.bottom = 'auto';
+  }
+
+  async function startCurrentLoad() {
+    const p = state.player;
+    if (!p) return;
+    const token = ++p.loadToken;
+    p.meta = null;
+    state.danmakuLayer.clear();
+    state.danmakuLayer.setItems([]);
+    els.progressPlayed.style.width = '0%';
+    els.progressBuffer.style.width = '0%';
+    els.progressThumb.style.left = '0%';
+    els.playerTime.textContent = '00:00 / 00:00';
+    const ep = p.episodes[p.index];
+    if (!ep || !ep.item_id) {
+      handlePlayerStatus('error', '该集缺少播放标识');
+      return;
+    }
+    setLoadingOverlay(true, '正在获取播放地址…', false);
+    const meta = await state.msePlayer.load({
+      seriesId: p.series.series_id,
+      itemId: ep.item_id,
+      definition: p.definition,
+      sessionId: state.feed ? state.feed.sessionId : '',
+      entryId: p.entry ? p.entry.entry_id : '',
+      startTime: p.startTime || 0,
+      autoplay: p.autoplay !== false,
+      duration: ep.duration || 0,
+    });
+    if (!meta || token !== p.loadToken || state.page !== 'player') return;
+    p.meta = meta;
+    if (state.settings.preloadNext !== false) {
+      const nextEp = p.episodes[p.index + 1];
+      if (nextEp && nextEp.item_id) {
+        window.hongguo.stream.prewarm({ itemId: nextEp.item_id, definition: p.definition }).catch(() => {});
+      }
+    }
+    p.startTime = 0;
+    p.autoplay = true;
+    els.selDef.value = meta.definition || p.definition;
+    // 弹幕异步拉取
+    if (p.danmakuEnabled) loadDanmakuForCurrent(token);
+    populatePlayerHeader();
+    renderSidePanel();
+  }
+
+  async function loadDanmakuForCurrent(token) {
+    const p = state.player;
+    if (!p || !p.meta) return;
+    const ep = p.episodes[p.index];
+    try {
+      const items = await window.hongguo.api.getDanmaku({
+        seriesId: p.series.series_id,
+        itemId: ep.item_id,
+        duration: p.meta.duration,
+      });
+      if (!state.player || token !== state.player.loadToken) return;
+      p.danmakuItems = items;
+      syncDanmakuBox();
+      state.danmakuLayer.setItems(items);
+      if (!state.danmakuLayer.raf) state.danmakuLayer.start(els.video);
+    } catch (_) {}
+  }
+
+  function handlePlayerStatus(status, text) {
+    if (status === 'loading' || status === 'buffering') {
+      setLoadingOverlay(true, text || (status === 'loading' ? '正在加载…' : '缓冲中…'), false);
+    } else if (status === 'error') {
+      setLoadingOverlay(true, text || '播放失败', true);
+    } else if (status === 'paused') {
+      setLoadingOverlay(false, '', false);
+      updatePlayIcon();
+    } else if (status === 'playing' || status === 'ready') {
+      setLoadingOverlay(false, '', false);
+      updatePlayIcon();
+    } else if (status === 'idle') {
+      setLoadingOverlay(false, '', false);
+    }
+  }
+
+  function handlePlayerMeta(meta) {
+    const p = state.player;
+    if (!p) return;
+    els.selDef.value = meta.definition || p.definition;
+    if (p.sideTab === 'summary') renderSidePanel();
+    syncDanmakuBox();
+    setTimeout(syncDanmakuBox, 60);
+  }
+
+  function setLoadingOverlay(visible, text, isError) {
+    const el = els.playerLoading;
+    el.classList.toggle('hidden', !visible);
+    el.classList.toggle('error', !!isError);
+    if (isError) {
+      el.innerHTML = `<div class="pl-ico">${ICON('alert')}</div><div class="pl-text">${esc(text)}</div><button class="btn small primary" data-player-action="retry">${ICON('refresh')}<span>重试</span></button>`;
+    } else {
+      el.innerHTML = `<span class="spinner"></span><span class="pl-text">${esc(text || '')}</span>`;
+    }
+  }
+
+  function updatePlayIcon() {
+    const playing = !els.video.paused && !els.video.ended && els.video.readyState > 2;
+    const icon = $('#icon-play');
+    if (icon) icon.innerHTML = playing ? ICON('pause') : ICON('play');
+    els.btnPlay && els.btnPlay.classList.toggle('playing', playing);
+  }
+
+  function updateVolumeUI() {
+    const v = els.video;
+    const icon = $('#icon-volume');
+    if (icon) icon.innerHTML = v.muted || v.volume <= 0.001 ? ICON('mute') : ICON('volume');
+    els.volumeSlider.value = String(v.muted ? 0 : v.volume);
+  }
+
+  let volumeSaveTimer = null;
+  function saveVolumeSetting(val) {
+    if (volumeSaveTimer) clearTimeout(volumeSaveTimer);
+    volumeSaveTimer = setTimeout(() => {
+      state.settings.volume = val;
+      window.hongguo.settings.set({ volume: val }).catch(() => {});
+    }, 400);
+  }
+
+  function resetPlayerProgressUI() {
+    els.progressPlayed.style.width = '0%';
+    els.progressBuffer.style.width = '0%';
+    els.progressThumb.style.left = '0%';
+    els.playerTime.textContent = '00:00 / 00:00';
+  }
+
+  function updatePlayerProgressUI() {
+    const p = state.player;
+    if (!p) return;
+    const v = els.video;
+    const dur = (p.meta && p.meta.duration) || v.duration || 0;
+    const cur = v.currentTime || 0;
+    if (dur > 0 && !state.loadingDrag) {
+      const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+      els.progressPlayed.style.width = `${pct}%`;
+      els.progressThumb.style.left = `${pct}%`;
+    }
+    let bufEnd = 0;
+    try {
+      const b = v.buffered;
+      for (let i = 0; i < b.length; i++) bufEnd = Math.max(bufEnd, b.end(i));
+    } catch (_) {}
+    if (dur > 0) els.progressBuffer.style.width = `${Math.min(100, (bufEnd / dur) * 100)}%`;
+    els.playerTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+  }
+
+  function handleVideoEnded() {
+    saveHistoryProgress(true);
+    updatePlayIcon();
+    const p = state.player;
+    if (!p) return;
+    if (state.settings.autoNext && p.index + 1 < p.episodes.length) {
+      const freeCount = freeCountFor(p.series, p.episodes);
+      if (p.index + 2 <= freeCount) {
+        showToast(`即将播放第 ${p.index + 2} 集`, 'info');
+        switchEpisode(p.index + 1, { startTime: 0, autoplay: true });
+        return;
+      }
+      showToast('下一集为受限内容，已停止自动连播', 'info');
+    }
+    setLoadingOverlay(false, '', false);
+  }
+
+  function switchEpisodeRelative(delta) {
+    const p = state.player;
+    if (!p) return;
+    const next = p.index + delta;
+    if (next < 0) {
+      showToast('已经是第一集', 'info');
+      return;
+    }
+    if (next >= p.episodes.length) {
+      showToast('已经是最后一集', 'info');
+      return;
+    }
+    const freeCount = freeCountFor(p.series, p.episodes);
+    if (!p.episodes[next].item_id || next + 1 > freeCount) {
+      showRestrictedToast(next + 1, freeCount);
+      return;
+    }
+    switchEpisode(next, { startTime: 0, autoplay: true });
+  }
+
+  function switchEpisode(index, { startTime = 0, autoplay = true, definition } = {}) {
+    const p = state.player;
+    if (!p) return;
+    if (index < 0 || index >= p.episodes.length) return;
+    saveHistoryProgress(true);
+    p.index = index;
+    if (!Number.isFinite(p.epRangeStart)) p.epRangeStart = 0;
+    if (index < p.epRangeStart || index >= p.epRangeStart + EP_PAGE_SIZE) {
+      p.epRangeStart = clampEpisodeRange(index, p.episodes.length);
+    }
+    p.startTime = startTime;
+    p.autoplay = autoplay;
+    if (definition && ['720p', '480p', '360p'].includes(definition)) p.definition = definition;
+    els.selDef.value = p.definition;
+    resetPlayerProgressUI();
+    populatePlayerHeader();
+    renderSidePanel();
+    startCurrentLoad();
+  }
+
+  function playerCommentKey(p) {
+    return `series:${p.series.series_id}`;
+  }
+
+  function renderPlayerCommentItems(items) {
+    return `<div class="sc-list">${items
+      .map((c) => {
+        const avatar = c.user_avatar
+          ? `<img class="sc-avatar" src="${esc(imgUrl(c.user_avatar))}" alt="" loading="lazy" />`
+          : `<span class="sc-avatar ph">${ICON('user')}</span>`;
+        const foot = [];
+        if (c.digg_count) foot.push(`<span>赞 ${esc(String(c.digg_count))}</span>`);
+        if (c.reply_count) foot.push(`<span>回复 ${esc(String(c.reply_count))}</span>`);
+        return `<div class="sc-item">
+          ${avatar}
+          <div class="sc-item-main">
+            <div class="sc-item-top"><span class="sc-name">${esc(c.user_name || '用户')}</span><span class="sc-time">${esc(formatCommentTime(c.create_time))}</span></div>
+            <p class="sc-content">${esc(c.content || '')}</p>
+            <div class="sc-item-foot">${foot.join('')}</div>
+          </div>
+        </div>`;
+      })
+      .join('')}</div>`;
+  }
+
+  function requestPlayerComments(p, { append = false } = {}) {
+    if (!p || !p.series) return;
+    if (!p.comments) {
+      p.comments = { key: playerCommentKey(p), items: [], total: 0, nextOffset: 0, hasMore: false, loading: false, loaded: false, error: '' };
+    }
+    const c = p.comments;
+    if (c.loading) return;
+    const key = playerCommentKey(p);
+    const token = ++p.commentToken;
+    c.key = key;
+    c.loading = true;
+    if (!append) c.error = '';
+    if (p.sideTab === 'comments') renderSidePanel();
+    window.hongguo.api
+      .getComments({
+        seriesId: String(p.series.series_id),
+        offset: append ? c.nextOffset : 0,
+        count: 30,
+        scope: 'series',
+      })
+      .then((data) => {
+        if (state.player !== p || p.comments !== c || c.key !== key || p.commentToken !== token) return;
+        const items = (data && Array.isArray(data.items) && data.items) || [];
+        if (append) c.items = c.items.concat(items);
+        else c.items = items;
+        const total = Number(data && data.total_count);
+        c.total = Number.isFinite(total) && total > 0 ? total : Math.max(c.items.length, items.length);
+        c.nextOffset = Number(data && data.next_offset);
+        if (!Number.isFinite(c.nextOffset) || c.nextOffset <= 0) c.nextOffset = c.items.length;
+        c.hasMore = data && data.has_more !== undefined ? !!data.has_more : items.length >= 30;
+        c.loading = false;
+        c.loaded = true;
+        c.error = '';
+        if (p.sideTab === 'comments') renderSidePanel();
+      })
+      .catch((e) => {
+        if (state.player !== p || p.comments !== c || c.key !== key || p.commentToken !== token) return;
+        c.loading = false;
+        c.loaded = true;
+        c.error = friendlyPlayError(e) || '评论加载失败';
+        if (p.sideTab === 'comments') renderSidePanel();
+      });
+  }
+
+  function renderSidePanel() {
+    const p = state.player;
+    if (!p) return;
+    const ep = p.episodes[p.index];
+    const freeCount = freeCountFor(p.series, p.episodes);
+    els.psSeries.textContent = p.series.name;
+    const metaParts = [`共 ${p.episodes.length} 集`, `当前第 ${p.index + 1} 集`];
+    if (p.meta) metaParts.push(`${p.meta.width}×${p.meta.height}`, p.meta.definition);
+    els.psMeta.textContent = metaParts.join(' · ');
+    $$('.ps-tab').forEach((b) => b.classList.toggle('active', b.dataset.psTab === p.sideTab));
+    if (p.sideTab === 'eps') {
+      const rangeStart = clampEpisodeRange(p.epRangeStart, p.episodes.length);
+      p.epRangeStart = rangeStart;
+      const visible = p.episodes.slice(rangeStart, rangeStart + EP_PAGE_SIZE);
+      const btns = visible
+        .map((e, k) => {
+          const i = rangeStart + k;
+          const locked = i + 1 > freeCount || !e.item_id;
+          return `<button class="side-ep ${i === p.index ? 'active' : ''} ${locked ? 'locked' : ''}" data-action="player-ep" data-ep-index="${i}" title="第 ${i + 1} 集${locked ? '（受限）' : ''}">${i + 1}</button>`;
+        })
+        .join('');
+      const rangeTabs = rangeTabsHTML(p.episodes.length, rangeStart, 'player-range');
+      const limitNote =
+        freeCount < p.episodes.length
+          ? `<div class="side-ep-note">${ICON('info')}<span>${
+              freeCount > 0
+                ? `官网网页端当前仅开放前 ${freeCount} 集，暂无可用的完整片源`
+                : '官网当前未开放可播放的剧集'
+            }</span></div>`
+          : '';
+      els.psContent.innerHTML = `${rangeTabs}<div class="side-ep-grid">${btns}</div>${limitNote}`;
+      const active = els.psContent.querySelector('.side-ep.active');
+      if (active && active.scrollIntoView) {
+        try {
+          active.scrollIntoView({ block: 'center' });
+        } catch (_) {}
+      }
+    } else if (p.sideTab === 'summary') {
+      els.psContent.innerHTML = `<div class="side-summary">
+          <div class="ss-label">${ICON('film')}<span>第 ${p.index + 1} 集剧情</span></div>
+          <p class="ss-text">${esc((ep && ep.summary) || '暂无剧情简介')}</p>
+        </div>
+        <div class="side-summary">
+          <div class="ss-label">${ICON('info')}<span>剧集简介</span></div>
+          <p class="ss-text">${esc(p.series.intro || '暂无简介')}</p>
+        </div>
+        <div class="side-actions">
+          <button class="btn small ghost" data-action="player-open-detail" data-series-id="${esc(p.series.series_id)}">${ICON('info')}<span>查看详情页</span></button>
+        </div>`;
+    } else if (p.sideTab === 'comments') {
+      const key = playerCommentKey(p);
+      if (!p.comments) {
+        p.comments = { key: '', items: [], total: 0, nextOffset: 0, hasMore: false, loading: false, loaded: false, error: '' };
+      }
+      const c = p.comments;
+      if (c.key !== key) {
+        c.key = key;
+        c.items = [];
+        c.total = 0;
+        c.nextOffset = 0;
+        c.hasMore = false;
+        c.loading = false;
+        c.loaded = false;
+        c.error = '';
+        requestPlayerComments(p, { append: false });
+      }
+      const toolbar = `<div class="side-comments-toolbar">
+        <span class="side-comments-title">${ICON('comment')}<span>剧集评论</span></span>
+        ${c.loaded && !c.loading && !c.error ? `<span class="side-comments-count">共 ${esc(String(c.total || c.items.length))} 条</span>` : ''}
+      </div>`;
+      let bodyHTML;
+      if (c.loading && !c.items.length) {
+        bodyHTML = `<div class="side-comments"><div class="loading-block"><span class="spinner"></span><span>正在加载评论…</span></div></div>`;
+      } else if (c.error && !c.items.length) {
+        bodyHTML = `<div class="side-comments"><div class="side-comments-empty"><p>${esc(c.error)}</p><button class="btn small ghost" type="button" data-action="player-comments-retry">${ICON('refresh')}<span>重试</span></button></div></div>`;
+      } else if (!c.items.length) {
+        bodyHTML = `<div class="side-comments"><div class="side-comments-empty"><p>还没有评论</p><span>这部剧暂时还没有人留言</span></div></div>`;
+      } else {
+        const moreHTML = c.hasMore
+          ? `<div class="side-comments-more"><button class="btn small ghost" type="button" data-action="player-comments-more" ${c.loading ? 'disabled' : ''}>${c.loading ? '加载中…' : '加载更多评论'}</button></div>`
+          : `<div class="side-comments-end">已显示全部 ${esc(String(c.items.length))} 条评论</div>`;
+        bodyHTML = `<div class="side-comments">${renderPlayerCommentItems(c.items)}${c.error ? `<div class="side-comments-error">${esc(c.error)}</div>` : ''}${moreHTML}</div>`;
+      }
+      els.psContent.innerHTML = toolbar + bodyHTML;
+    }
+  }
+
+  function toggleDanmaku() {
+    const p = state.player;
+    if (!p) return;
+    p.danmakuEnabled = !p.danmakuEnabled;
+    applyDanmakuVisibility();
+    if (p.danmakuEnabled) {
+      if (!p.danmakuItems.length && p.meta) loadDanmakuForCurrent(p.loadToken);
+      else if (!state.danmakuLayer.raf) {
+        syncDanmakuBox();
+        state.danmakuLayer.start(els.video);
+      }
+    } else {
+      state.danmakuLayer.clear();
+    }
+  }
+
+  async function downloadCurrentEpisode() {
+    const p = state.player;
+    if (!p || !p.meta) {
+      showToast('播放器尚未准备好，请稍后再试', 'info');
+      return;
+    }
+    const ep = p.episodes[p.index];
+    try {
+      await window.hongguo.downloads.add({
+        seriesId: p.series.series_id,
+        seriesName: p.series.name,
+        cover: p.series.cover,
+        itemId: ep.item_id,
+        episodeNo: p.index + 1,
+        definition: p.meta.definition || p.definition,
+        sessionId: state.feed ? state.feed.sessionId : '',
+        entryId: p.entry ? p.entry.entry_id : '',
+      });
+      showToast(`已加入下载队列：第 ${p.index + 1} 集（${p.meta.definition || p.definition}）`, 'success');
+      els.btnDownload.classList.add('active');
+      setTimeout(() => els.btnDownload.classList.remove('active'), 1500);
+    } catch (e) {
+      showToast(friendlyPlayError(e), 'error');
+    }
+  }
+
+  async function toggleFullscreen() {
+    try {
+      if (!document.fullscreenElement) {
+        await els.playerStage.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch (e) {
+      showToast('无法进入全屏: ' + e.message, 'error');
+    }
+  }
+
+  function saveHistoryProgress(force = false) {
+    const p = state.player;
+    if (!p || !p.meta) return;
+    const v = els.video;
+    const t = v.currentTime || 0;
+    const d = p.meta.duration || v.duration || 0;
+    if (d <= 0 || t <= 0.5) return;
+    const now = Date.now();
+    if (!force && now - (p.lastHistorySave || 0) < 5000) return;
+    p.lastHistorySave = now;
+    const ep = p.episodes[p.index];
+    window.hongguo.history
+      .upsert({
+        series_id: p.series.series_id,
+        series_name: p.series.name,
+        series_cover: p.series.cover,
+        item_id: ep.item_id,
+        item_index: p.index + 1,
+        episode_total: p.series.episode_cnt || p.episodes.length,
+        progress: Math.min(t, d),
+        duration: d,
+        definition: p.meta.definition || p.definition,
+      })
+      .then((list) => {
+        state.history = list;
+      })
+      .catch(() => {});
+  }
+
+  function leavePlayer() {
+    if (state.player) saveHistoryProgress(true);
+    state.lastWatchTick = 0;
+    flushWatchStats();
+    if (state.playerTimer) {
+      clearInterval(state.playerTimer);
+      state.playerTimer = null;
+    }
+    if (state.danmakuLayer) {
+      state.danmakuLayer.stop();
+      state.danmakuLayer.clear();
+    }
+    if (state.msePlayer) state.msePlayer.destroy();
+    els.playerView.classList.add('hidden');
+    els.view.classList.remove('hidden');
+    els.video.pause();
+    setLoadingOverlay(false, '', false);
+    state.player = null;
+    state.currentDetail = state.currentDetail || null;
+    document.title = '红果短剧桌面版';
+  }
+
+  /* ---------------- 设置弹窗 ---------------- */
+
+  function openSettings() {
+    const s = state.settings;
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-action="modal-close" title="关闭">${ICON('close')}</button></div>
+        <div class="modal-body">
+          <div class="form-row">
+            <div class="form-label"><span>默认清晰度</span><small>播放与下载时优先使用的档位</small></div>
+            <select class="form-select" id="set-definition">
+              <option value="720p" ${s.definition === '720p' ? 'selected' : ''}>720p 高清</option>
+              <option value="480p" ${s.definition === '480p' ? 'selected' : ''}>480p 标清</option>
+              <option value="360p" ${s.definition === '360p' ? 'selected' : ''}>360p 流畅</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>界面主题</span><small>暖白为浅色主题，内容卡片强调卡片层次，跟随系统会自动适配深色模式</small></div>
+            <select class="form-select" id="set-theme">
+              <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>沉浸暗场</option>
+              <option value="warm" ${s.theme === 'warm' ? 'selected' : ''}>暖白精修</option>
+              <option value="card" ${s.theme === 'card' ? 'selected' : ''}>内容卡片</option>
+              <option value="system" ${s.theme === 'system' ? 'selected' : ''}>跟随系统</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>默认播放倍速</span><small>进入播放器时使用，可在播放页 0.5x 到 3.0x 无级调节</small></div>
+            <select class="form-select" id="set-rate">
+              ${(() => {
+                const cur = Math.min(3, Math.max(0.5, Number(s.playbackRate) || 1));
+                const presets = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+                const opts = presets.includes(cur) ? presets : [...presets, cur].sort((a, b) => a - b);
+                return opts.map((r) => `<option value="${r}" ${Math.abs(cur - r) < 0.005 ? 'selected' : ''}>${r.toFixed(2)}x</option>`).join('');
+              })()}
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>自动连播下一集</span><small>本集结束后自动播放下一集</small></div>
+            <label class="switch"><input type="checkbox" id="set-autonext" ${s.autoNext ? 'checked' : ''} /><span class="switch-track"></span></label>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>预加载下一集</span><small>播放当前集时后台缓存并解密下一集，切集更跟手</small></div>
+            <label class="switch"><input type="checkbox" id="set-preload" ${s.preloadNext !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>默认开启弹幕</span><small>播放页可在控制栏单独切换</small></div>
+            <label class="switch"><input type="checkbox" id="set-danmaku" ${s.danmaku ? 'checked' : ''} /><span class="switch-track"></span></label>
+          </div>
+          <div class="form-row column">
+            <div class="form-label"><span>ffmpeg 路径（可选）</span><small>下载合成时使用；留空会自动检测系统 ffmpeg，找不到则首次自动下载</small></div>
+            <input class="form-input" id="set-ffmpeg" type="text" placeholder="例如 D:\\tools\\ffmpeg\\bin\\ffmpeg.exe" value="${esc(s.ffmpegPath || '')}" />
+          </div>
+          <div class="form-row column">
+            <div class="form-label"><span>数据目录</span><small>设置、观看记录、下载文件与缓存均保存在这里</small></div>
+            <div class="path-box"><code>${esc(state.appInfo.dataDir || '')}</code><button class="btn small ghost" data-action="open-datadir">${ICON('folder')}<span>打开目录</span></button></div>
+          </div>
+          <div class="about-box">
+            <div class="about-title">红果短剧桌面版 v${esc(state.appInfo.version || '1.0.0')}</div>
+            <div>自绘界面 + 原生数据层的非官方桌面客户端，不加载官网页面。接口与内容版权归平台所有，仅供个人学习研究使用。</div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" data-action="modal-close">取消</button>
+          <button class="btn primary" data-action="settings-save">${ICON('check')}<span>保存设置</span></button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+  }
+
+  function closeModal() {
+    $('#modal-root').innerHTML = '';
+    state.modalConfirm = null;
+  }
+
+  function confirmDialog({ title, text, confirmText = '确定', danger = false, onConfirm }) {
+    state.modalConfirm = onConfirm;
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small" role="dialog" aria-modal="true">
+        <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body"><p class="confirm-text">${esc(text)}</p></div>
+        <div class="modal-foot">
+          <button class="btn ghost" data-action="modal-close">取消</button>
+          <button class="btn ${danger ? 'danger' : 'primary'}" data-action="modal-confirm">${esc(confirmText)}</button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+  }
+
+  async function saveSettingsFromModal() {
+    const def = $('#set-definition').value;
+    const autoNext = $('#set-autonext').checked;
+    const preloadNext = $('#set-preload').checked;
+    const danmaku = $('#set-danmaku').checked;
+    const theme = $('#set-theme').value;
+    const playbackRate = Math.min(3, Math.max(0.5, Number($('#set-rate').value) || 1));
+    const ffmpegPath = $('#set-ffmpeg').value.trim();
+    try {
+      state.settings = await window.hongguo.settings.set({
+        definition: def,
+        autoNext,
+        preloadNext,
+        danmaku,
+        theme,
+        playbackRate,
+        ffmpegPath,
+      });
+      applyTheme();
+      if (state.player) setPlaybackRate(playbackRate, false);
+      closeModal();
+      showToast('设置已保存', 'success');
+    } catch (e) {
+      showToast('保存失败: ' + e.message, 'error');
+    }
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  function bindGlobalEvents() {
+    // 侧栏
+    $('#main-nav').addEventListener('click', (e) => {
+      const btn = e.target.closest('.nav-item[data-nav]');
+      if (!btn) return;
+      navigateRoot(btn.dataset.nav);
+    });
+    $('.sidebar-foot').addEventListener('click', (e) => {
+      const navBtn = e.target.closest('.nav-item[data-nav]');
+      if (navBtn) {
+        navigateRoot(navBtn.dataset.nav);
+        return;
+      }
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      if (btn.dataset.action === 'account-me') navigateRoot('me');
+      else if (btn.dataset.action === 'settings') openSettings();
+      else if (btn.dataset.action === 'auth-login') doLogin();
+      else if (btn.dataset.action === 'auth-logout') doLogout();
+    });
+
+    // 标题栏 / 窗口按钮
+    $('#win-min').addEventListener('click', () => window.hongguo.win.minimize());
+    $('#win-max').addEventListener('click', () => window.hongguo.win.maximizeToggle());
+    $('#win-close').addEventListener('click', () => window.hongguo.win.close());
+    $('#titlebar-drag').addEventListener('dblclick', () => window.hongguo.win.maximizeToggle());
+
+    // 全局搜索框
+    const searchInput = els.searchInput;
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        state.suggestIndex = -1;
+        scheduleSuggest();
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        const items = state.suggestItems || [];
+        if (e.key === 'ArrowDown' && items.length) {
+          e.preventDefault();
+          state.suggestIndex = (state.suggestIndex + 1) % items.length;
+          renderSearchDropdown();
+        } else if (e.key === 'ArrowUp' && items.length) {
+          e.preventDefault();
+          state.suggestIndex = state.suggestIndex <= 0 ? items.length - 1 : state.suggestIndex - 1;
+          renderSearchDropdown();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const it = items[state.suggestIndex];
+          submitGlobalSearch(it ? it.name : searchInput.value);
+        } else if (e.key === 'Escape') {
+          hideSearchDropdown();
+          searchInput.blur();
+        }
+      });
+      searchInput.addEventListener('focus', () => {
+        if (searchInput.value.trim()) scheduleSuggest();
+      });
+      searchInput.addEventListener('blur', () => {
+        setTimeout(hideSearchDropdown, 180);
+      });
+    }
+    if (els.searchClear) {
+      els.searchClear.addEventListener('click', () => {
+        if (els.searchInput) {
+          els.searchInput.value = '';
+          els.searchInput.focus();
+        }
+        scheduleSuggest();
+        hideSearchDropdown();
+      });
+    }
+    if (els.searchDropdown) {
+      els.searchDropdown.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const item = e.target.closest('.sd-item');
+        if (item) submitGlobalSearch(item.dataset.query);
+      });
+    }
+    const maxIcon = $('#win-max svg');
+    const maxSvg = `<rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" stroke="currentColor" stroke-width="1.1" fill="none" />`;
+    const restoreSvg = `<rect x="2" y="3.8" width="6.2" height="6.2" rx="1" stroke="currentColor" stroke-width="1.1" fill="none" /><path d="M4 3.8V2.4h5.6V8" stroke="currentColor" stroke-width="1.1" fill="none" />`;
+    window.hongguo.win.onMaximizedChange((isMax) => {
+      if (maxIcon) maxIcon.innerHTML = isMax ? restoreSvg : maxSvg;
+      $('#win-max').title = isMax ? '还原' : '最大化';
+    });
+
+    // 抖音式沉浸视频流事件
+    if (els.shortsView) {
+      els.shortsView.addEventListener('click', async (e) => {
+        if (state.page !== 'shorts') return;
+        const act = e.target.closest('[data-action]');
+        if (act) {
+          const action = act.dataset.action;
+          if (action === 'shorts-channel') {
+            switchShortsChannel(act.dataset.channel || 'recommend');
+          } else if (action === 'shorts-refresh') {
+            refreshShorts();
+          } else if (action === 'shorts-exit') {
+            navigateRoot('home');
+          } else if (action === 'short-detail') {
+            navigate('detail', { seriesId: act.dataset.seriesId || '' });
+          } else if (action === 'short-play-full') {
+            await openShortFull(act.dataset.seriesId || activeShortSeriesId());
+          } else if (action === 'short-creator') {
+            const userId = act.dataset.userId || '';
+            const sid = act.dataset.seriesId || '';
+            if (userId) {
+              const S = shortsEnsureState();
+              const cached = S.castCache.get(sid);
+              const creator = cached && cached.list ? cached.list.find((x) => String(x.user_id) === String(userId)) : null;
+              navigate('creator', { userId, name: creator ? creator.name : '' });
+            } else if (sid) {
+              loadShortsCast(sid);
+              showToast('正在获取主创信息，请稍后再点一次', 'info');
+            }
+          } else if (action === 'short-fav') {
+            await toggleShortFavorite(act.dataset.seriesId || activeShortSeriesId());
+          } else if (action === 'short-comments') {
+            await openShortsComments(act.dataset.seriesId || activeShortSeriesId());
+          } else if (action === 'shorts-comments-close') {
+            closeShortsComments(true);
+          } else if (action === 'short-mute') {
+            toggleShortMute();
+          } else if (action === 'short-playpause') {
+            toggleShortPlay();
+          } else if (action === 'short-retry') {
+            const S = shortsEnsureState();
+            const cs = shortsChannelState(S.channel);
+            shortsActivate(cs.index, { load: true });
+          }
+          return;
+        }
+        if (e.target.closest('.short-topbar, .shorts-comments')) return;
+        const card = e.target.closest('.short-card');
+        if (!card || card.classList.contains('short-card-loading')) return;
+        if (e.target.closest('.short-info, .short-cta-row, .short-side')) return;
+        if (!e.target.closest('.short-stage')) return;
+        const S = shortsEnsureState();
+        if (S.shortsClickTimer) clearTimeout(S.shortsClickTimer);
+        S.shortsClickTimer = setTimeout(() => {
+          S.shortsClickTimer = null;
+          if (state.page === 'shorts') toggleShortPlay();
+        }, 230);
+      });
+
+      els.shortsView.addEventListener('dblclick', async (e) => {
+        if (state.page !== 'shorts') return;
+        if (e.target.closest('.short-info, .short-cta-row, .short-side, .short-topbar, .shorts-comments')) return;
+        const card = e.target.closest('.short-card');
+        if (!card || card.classList.contains('short-card-loading')) return;
+        const S = shortsEnsureState();
+        if (S.shortsClickTimer) {
+          clearTimeout(S.shortsClickTimer);
+          S.shortsClickTimer = null;
+        }
+        if (card.dataset.seriesId) await toggleShortFavorite(card.dataset.seriesId);
+      });
+
+      els.shortsView.addEventListener(
+        'wheel',
+        (e) => {
+          if (state.page !== 'shorts') return;
+          if (e.target.closest('.shorts-comments-panel')) return;
+          if (e.target.closest('.shorts-comments-mask')) return;
+          if (!e.target.closest('.shorts-track') && !e.target.closest('.short-card')) return;
+          e.preventDefault();
+          const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+          if (Math.abs(delta) < 2) return;
+          const S = shortsEnsureState();
+          const now = Date.now();
+          if (now < S.wheelLockUntil) return;
+          S.wheelLockUntil = now + 460;
+          const cs = shortsChannelState(S.channel);
+          shortsGoIndex(cs.index + (delta > 0 ? 1 : -1));
+        },
+        { passive: false }
+      );
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (state.page !== 'shorts') return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
+      const S = shortsEnsureState();
+      const cs = shortsChannelState(S.channel);
+      if (S.commentsOpen) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          closeShortsComments(true);
+        }
+        return;
+      }
+      if (e.code === 'ArrowDown' || e.code === 'KeyJ') {
+        e.preventDefault();
+        shortsGoIndex(cs.index + 1);
+      } else if (e.code === 'ArrowUp' || e.code === 'KeyK') {
+        e.preventDefault();
+        shortsGoIndex(cs.index - 1);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        toggleShortPlay();
+      } else if (e.code === 'KeyF') {
+        e.preventDefault();
+        toggleShortFavorite(activeShortSeriesId());
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        toggleShortMute();
+      } else if (e.code === 'Escape') {
+        navigateRoot('home');
+      }
+    });
+
+    // 视图内的事件代理
+    els.view.addEventListener('click', async (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      if (action === 'retry') {
+        renderPage();
+      } else if (action === 'open-creator') {
+        navigate('creator', { userId: el.dataset.userId || '', name: el.dataset.name || '' });
+      } else if (action === 'creator-more') {
+        await loadMoreCreatorWorks();
+      } else if (action === 'creator-refresh') {
+        const uid = (state.creator && state.creator.userId) || state.params.userId || '';
+        await renderCreator(uid, state.params);
+      } else if (action === 'creator-follow') {
+        showToast('关注需要登录红果 App 账号，当前版本先支持查看主页与作品', 'info');
+      } else if (action === 'discover-tab') {
+        state.discoverTab = el.dataset.tab || '8';
+        renderDiscover(false);
+      } else if (action === 'discover-refresh') {
+        state.discoverCache.delete(state.discoverTab || '8');
+        renderDiscover(true);
+      } else if (action === 'me-nav') {
+        navigateRoot(el.dataset.page || 'home');
+      } else if (action === 'me-open-account') {
+        const target = el.dataset.target;
+        if (target === 'favorites') {
+          state.favoritesTab = 'account-favorites';
+          navigateRoot('favorites');
+        } else if (target === 'likes') {
+          state.favoritesTab = 'account-likes';
+          navigateRoot('favorites');
+        } else if (target === 'history') {
+          state.historyTab = 'account-history';
+          navigateRoot('history');
+        }
+      } else if (action === 'me-open-local') {
+        const page = el.dataset.page === 'favorites' ? 'favorites' : 'history';
+        if (page === 'favorites') state.favoritesTab = 'local';
+        else state.historyTab = 'local';
+        navigateRoot(page);
+      } else if (action === 'me-refresh-account') {
+        for (const kind of ['favorites', 'likes', 'history']) {
+          const slot = state.accountLib[kind];
+          if (slot && !slot.loading) loadAccountLibrary(kind, { force: true });
+        }
+      } else if (action === 'settings') {
+        openSettings();
+      } else if (action === 'auth-login') {
+        await doLogin();
+        if (state.page === 'me') renderMe();
+      } else if (action === 'auth-logout') {
+        doLogout();
+      } else if (action === 'go-home') {
+        navigateRoot('home');
+      } else if (action === 'refresh-feed') {
+        renderHome(true);
+      } else if (action === 'home-channel') {
+        state.homeChannel = el.dataset.channel || 'recommend';
+        state.homeCatPage = 1;
+        renderHome();
+      } else if (action === 'home-cat-prev') {
+        if (state.homeCatPage > 1) {
+          state.homeCatPage--;
+          renderHome();
+        }
+      } else if (action === 'home-cat-next') {
+        state.homeCatPage++;
+        renderHome();
+      } else if (action === 'hero-play') {
+        await openCardSeries(el.dataset.seriesId, 0);
+      } else if (action === 'open-detail') {
+        navigate('detail', { seriesId: el.dataset.seriesId });
+      } else if (action === 'continue-history') {
+        await continueHistoryEntry(el.dataset.seriesId);
+      } else if (action === 'rank-board') {
+        state.rankBoard = el.dataset.board;
+        state.rankPage = 1;
+        renderRank();
+      } else if (action === 'rank-prev') {
+        if (state.rankPage > 1) {
+          state.rankPage--;
+          renderRank();
+        }
+      } else if (action === 'rank-next') {
+        state.rankPage++;
+        renderRank();
+      } else if (action === 'cat-channel') {
+        state.catRoute = el.dataset.route;
+        state.catSub = '';
+        state.catPage = 1;
+        renderCategory();
+      } else if (action === 'cat-genre') {
+        state.catSub = el.dataset.slug || '';
+        state.catPage = 1;
+        renderCategory();
+      } else if (action === 'cat-prev') {
+        if (state.catPage > 1) {
+          state.catPage--;
+          renderCategory();
+        }
+      } else if (action === 'cat-next') {
+        state.catPage++;
+        renderCategory();
+      } else if (action === 'search-word') {
+        submitGlobalSearch(el.dataset.word);
+      } else if (action === 'search-prev') {
+        const p = Math.max(1, (Number(state.params.page) || 1) - 1);
+        if (p !== (Number(state.params.page) || 1)) goSearch(state.params.query, p);
+      } else if (action === 'search-next') {
+        const p = (Number(state.params.page) || 1) + 1;
+        if (p <= state.searchTotalPages) goSearch(state.params.query, p);
+      } else if (action === 'search-retry') {
+        renderSearch();
+      } else if (action === 'back') {
+        goBack();
+      } else if (action === 'detail-play') {
+        await playFromDetail(Number(el.dataset.epIndex) || 0);
+      } else if (action === 'ep-click') {
+        const idx = Number(el.dataset.epIndex) || 0;
+        updateEpSummary(idx);
+        await playFromDetail(idx);
+      } else if (action === 'detail-range') {
+        state.detailRangeStart = clampEpisodeRange(Number(el.dataset.start) || 0, state.currentDetail ? state.currentDetail.episodes.length : 0);
+        renderDetailContent();
+        const sec = $('.detail-ep-section');
+        if (sec && sec.scrollIntoView) {
+          try { sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
+        }
+      } else if (action === 'toggle-fav') {
+        await toggleFavoriteSeries(el.dataset.seriesId);
+      } else if (action === 'fav-remove') {
+        e.stopPropagation();
+        try {
+          state.favorites = await window.hongguo.favorites.remove(el.dataset.seriesId);
+          if (state.page === 'favorites') renderFavorites();
+          showToast('已移出我的片单', 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'history-play') {
+        await continueHistoryEntry(el.dataset.seriesId);
+      } else if (action === 'history-remove') {
+        try {
+          state.history = await window.hongguo.history.remove(el.dataset.seriesId);
+          renderHistory();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'history-clear') {
+        confirmDialog({
+          title: '清空观看记录',
+          text: '确定要清空本地保存的全部观看记录吗？此操作不会影响下载的文件。',
+          confirmText: '清空',
+          danger: true,
+          onConfirm: async () => {
+            state.history = await window.hongguo.history.clear();
+            closeModal();
+            renderHistory();
+            showToast('观看记录已清空', 'success');
+          },
+        });
+      } else if (action === 'favorites-tab') {
+        const tab = el.dataset.tab;
+        if (['account-favorites', 'account-likes', 'local'].includes(tab)) {
+          state.favoritesTab = tab;
+          renderFavorites();
+        }
+      } else if (action === 'history-tab') {
+        state.historyTab = el.dataset.tab === 'account-history' ? 'account-history' : 'local';
+        renderHistory();
+      } else if (action === 'account-refresh') {
+        const kind = ['favorites', 'likes', 'history'].includes(el.dataset.kind) ? el.dataset.kind : '';
+        if (kind) loadAccountLibrary(kind, { force: true });
+      } else if (action === 'account-more') {
+        const kind = ['favorites', 'likes', 'history'].includes(el.dataset.kind) ? el.dataset.kind : '';
+        if (kind) loadAccountLibrary(kind, { more: true });
+      } else if (action === 'account-history-play') {
+        await continueAccountHistoryEntry(el.dataset.seriesId);
+      } else if (action === 'dl-open-file') {
+        try {
+          await window.hongguo.downloads.openFile(el.dataset.id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'dl-open-folder') {
+        try {
+          await window.hongguo.downloads.openFolder(el.dataset.id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'dl-remove') {
+        try {
+          state.downloads = await window.hongguo.downloads.remove(el.dataset.id);
+          updateDownloadBadge();
+          renderDownloads();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'dl-clear') {
+        try {
+          state.downloads = await window.hongguo.downloads.clearCompleted();
+          updateDownloadBadge();
+          renderDownloads();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    });
+
+    els.view.addEventListener('mouseover', (e) => {
+      const btn = e.target.closest('.ep-btn');
+      if (!btn || state.page !== 'detail') return;
+      const idx = Number(btn.dataset.epIndex);
+      if (!Number.isNaN(idx)) updateEpSummary(idx);
+    });
+
+    // 弹窗内事件
+    $('#modal-root').addEventListener('click', async (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const action = el.dataset.action;
+      if (action === 'modal-mask' && e.target === el) return closeModal();
+      if (action === 'modal-close') return closeModal();
+      if (action === 'settings-save') return saveSettingsFromModal();
+      if (action === 'open-datadir') {
+        try {
+          await window.hongguo.app.openDataDir();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+      if (action === 'modal-confirm') {
+        const fn = state.modalConfirm;
+        state.modalConfirm = null;
+        if (typeof fn === 'function') {
+          try {
+            await fn();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      }
+    });
+
+    // 图片加载失败占位（捕获阶段）：App 书城/创作者作品的 HEIC 封面失败时回退到官网封面
+    document.addEventListener(
+      'error',
+      (e) => {
+        const t = e.target;
+        if (!t || t.tagName !== 'IMG') return;
+        const sid = t.dataset ? t.dataset.coverSeries : '';
+        const tried = t.dataset ? t.dataset.coverFallbackApplied : '';
+        if (sid && !tried) {
+          t.dataset.coverFallbackApplied = '1';
+          window.hongguo.api
+            .getCover(sid)
+            .then((cover) => {
+              if (!cover) {
+                t.dataset.coverFallbackApplied = 'failed';
+                t.classList.add('img-error');
+                return;
+              }
+              t.dataset.coverFallbackApplied = 'fallback';
+              t.src = imgUrl(cover);
+            })
+            .catch(() => {
+              t.dataset.coverFallbackApplied = 'failed';
+              t.classList.add('img-error');
+            });
+          return;
+        }
+        if (t.dataset && tried) t.classList.add('img-error');
+      },
+      true
+    );
+
+    // 订阅主进程事件
+    window.hongguo.history.onUpdate((list) => {
+      state.history = Array.isArray(list) ? list : [];
+      if (state.page === 'home' || state.page === 'history') renderPage();
+    });
+    window.hongguo.downloads.onUpdate((list) => {
+      state.downloads = Array.isArray(list) ? list : [];
+      updateDownloadBadge();
+      if (state.page === 'downloads') renderDownloads();
+    });
+    window.hongguo.auth.onUpdate((profile) => {
+      const prev = state.profile;
+      const prevLogged = isLoggedIn();
+      const prevId = prev && prev.userId ? String(prev.userId) : '';
+      state.profile = profile || null;
+      const nowLogged = isLoggedIn();
+      const nowId = state.profile && state.profile.userId ? String(state.profile.userId) : '';
+      if (!nowLogged || !prevLogged || (prevId && nowId && prevId !== nowId)) {
+        resetAccountLibrary();
+        if (nowLogged) {
+          state.favoritesTab = 'account-favorites';
+          state.historyTab = 'account-history';
+        } else {
+          state.favoritesTab = 'local';
+          state.historyTab = 'local';
+        }
+      }
+      renderAccountSlot();
+      if (state.page === 'me') renderMe();
+      else if (state.page === 'favorites') renderFavorites();
+      else if (state.page === 'history') renderHistory();
+    });
+  }
+
+  /* ---------------- 启动 ---------------- */
+
+  async function boot() {
+    els.view = $('#view');
+    els.playerView = $('#player-view');
+    els.shortsView = $('#shorts-view');
+    els.playerStage = $('#player-stage');
+    els.video = $('#player-video');
+    els.danmakuLayer = $('#danmaku-layer');
+    els.playerLoading = $('#player-loading');
+    els.playerSeriesName = $('#player-series-name');
+    els.playerEpisodeName = $('#player-episode-name');
+    els.psSeries = $('#ps-series');
+    els.psMeta = $('#ps-meta');
+    els.psContent = $('#ps-content');
+    els.btnPlay = $('#btn-play');
+    els.btnDanmaku = $('#btn-danmaku');
+    els.btnDownload = $('#btn-download');
+    els.volumeSlider = $('#player-volume');
+    els.selDef = $('#sel-def');
+    els.progressWrap = $('#progress-wrap');
+    els.progressPlayed = $('#progress-played');
+    els.progressBuffer = $('#progress-buffer');
+    els.progressThumb = $('#progress-thumb');
+    els.progressTip = $('#progress-tip');
+    els.playerTime = $('#player-time');
+    els.downloadBadge = $('#download-badge');
+    els.titlebarName = $('#titlebar-name');
+    els.accountSlot = $('#account-slot');
+    els.searchInput = $('#global-search-input');
+    els.searchClear = $('#global-search-clear');
+    els.searchDropdown = $('#search-dropdown');
+
+    injectIcons(document);
+    bindGlobalEvents();
+
+    try {
+      const [settings, history, downloads, info, profile, favorites, stats] = await Promise.all([
+        window.hongguo.settings.get(),
+        window.hongguo.history.get(),
+        window.hongguo.downloads.list(),
+        window.hongguo.app.info(),
+        window.hongguo.auth.getProfile().catch(() => null),
+        window.hongguo.favorites.get().catch(() => []),
+        window.hongguo.stats.get().catch(() => ({ days: {}, total: 0 })),
+      ]);
+      state.settings = { ...state.settings, ...(settings || {}) };
+      state.history = history || [];
+      state.downloads = downloads || [];
+      state.appInfo = { ...state.appInfo, ...(info || {}) };
+      state.profile = profile || null;
+      if (isLoggedIn()) {
+        state.favoritesTab = 'account-favorites';
+        state.historyTab = 'account-history';
+      }
+      state.favorites = Array.isArray(favorites) ? favorites : [];
+      state.stats = stats || { days: {}, total: 0 };
+      applyTheme();
+      try {
+        const mq = window.matchMedia('(prefers-color-scheme: dark)');
+        if (mq && mq.addEventListener) mq.addEventListener('change', applyTheme);
+      } catch (_) {}
+      els.selDef.value = state.settings.definition || '720p';
+      const footNote = $('.foot-note');
+      if (footNote && state.appInfo.version) {
+        footNote.innerHTML = `非官方桌面客户端 v${esc(state.appInfo.version)}<br />仅供个人学习研究`;
+      }
+    } catch (e) {
+      console.error('初始化数据失败', e);
+    }
+    renderAccountSlot();
+    updateDownloadBadge();
+    // 默认进入抖音式沉浸刷剧流，首页推荐仍在侧栏可切换
+    state.page = 'shorts';
+    state.params = {};
+    state.stack = [];
+    updateChrome();
+    renderPage();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

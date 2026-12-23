@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>红果短剧桌面版</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <img class="brand-logo" src="../../assets/icon.png" alt="" />
+          <div class="brand-text">
+            <div class="brand-title">红果短剧</div>
+            <div class="brand-sub">DESKTOP CLIENT</div>
+          </div>
+        </div>
+        <nav class="nav" id="main-nav">
+          <button class="nav-item" data-nav="shorts">
+            <span class="nav-ico" data-icon="shorts"></span><span class="nav-label">沉浸刷剧</span><span class="nav-new">HOT</span>
+          </button>
+          <button class="nav-item" data-nav="home">
+            <span class="nav-ico" data-icon="home"></span><span class="nav-label">首页推荐</span>
+          </button>
+          <button class="nav-item" data-nav="discover">
+            <span class="nav-ico" data-icon="discover"></span><span class="nav-label">App 发现</span>
+          </button>
+          <button class="nav-item" data-nav="search">
+            <span class="nav-ico" data-icon="search"></span><span class="nav-label">搜索短剧</span>
+          </button>
+          <button class="nav-item" data-nav="rank">
+            <span class="nav-ico" data-icon="rank"></span><span class="nav-label">热播榜</span>
+          </button>
+          <button class="nav-item" data-nav="category">
+            <span class="nav-ico" data-icon="category"></span><span class="nav-label">分类浏览</span>
+          </button>
+          <div class="nav-sep"></div>
+          <button class="nav-item" data-nav="history">
+            <span class="nav-ico" data-icon="history"></span><span class="nav-label">观看记录</span>
+          </button>
+          <button class="nav-item" data-nav="favorites">
+            <span class="nav-ico" data-icon="star"></span><span class="nav-label">我的片单</span>
+          </button>
+          <button class="nav-item" data-nav="downloads">
+            <span class="nav-ico" data-icon="download"></span><span class="nav-label">下载管理</span>
+            <span class="nav-badge hidden" id="download-badge">0</span>
+          </button>
+          <button class="nav-item" data-nav="me">
+            <span class="nav-ico" data-icon="user"></span><span class="nav-label">我的主页</span>
+          </button>
+        </nav>
+        <div class="sidebar-foot">
+          <div class="account-slot" id="account-slot"></div>
+          <button class="nav-item" data-action="settings">
+            <span class="nav-ico" data-icon="settings"></span><span class="nav-label">设置</span>
+          </button>
+          <div class="foot-note">非官方桌面客户端<br />仅供个人学习研究</div>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <header class="titlebar">
+          <div class="titlebar-drag" id="titlebar-drag">
+            <span class="titlebar-dot"></span>
+            <span class="titlebar-name" id="titlebar-name">红果短剧桌面版</span>
+          </div>
+          <div class="titlebar-search" id="titlebar-search">
+            <span class="ts-ico" data-icon="search"></span>
+            <input
+              id="global-search-input"
+              class="ts-input"
+              type="text"
+              placeholder="搜索短剧、演员"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="60"
+              aria-label="搜索短剧或演员"
+            />
+            <button class="ts-clear hidden" id="global-search-clear" type="button" title="清空" aria-label="清空搜索">
+              <span class="ts-clear-ico" data-icon="close"></span>
+            </button>
+            <div class="search-dropdown hidden" id="search-dropdown"></div>
+          </div>
+          <div class="titlebar-controls">
+            <button class="win-btn" id="win-min" title="最小化" aria-label="最小化">
+              <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" fill="none" /></svg>
+            </button>
+            <button class="win-btn" id="win-max" title="最大化" aria-label="最大化">
+              <svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" stroke="currentColor" stroke-width="1.1" fill="none" /></svg>
+            </button>
+            <button class="win-btn win-close" id="win-close" title="关闭" aria-label="关闭">
+              <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.2" fill="none" /></svg>
+            </button>
+          </div>
+        </header>
+
+        <main class="view" id="view"></main>
+
+        <section class="player-view hidden" id="player-view">
+          <div class="player-stage" id="player-stage">
+            <video id="player-video" class="player-video" playsinline preload="auto"></video>
+            <div class="danmaku-layer" id="danmaku-layer"></div>
+
+            <div class="player-topbar">
+              <button class="round-btn" id="player-back" title="返回">
+                <span class="ico" data-icon="back"></span>
+              </button>
+              <div class="player-heading">
+                <div class="ph-title" id="player-series-name"></div>
+                <div class="ph-sub" id="player-episode-name"></div>
+              </div>
+            </div>
+
+            <div class="player-loading" id="player-loading">
+              <span class="spinner"></span>
+              <span id="player-loading-text">正在加载…</span>
+            </div>
+
+            <div class="player-controls" id="player-controls">
+              <div class="progress-wrap" id="progress-wrap">
+                <div class="progress-bar">
+                  <div class="progress-buffer" id="progress-buffer"></div>
+                  <div class="progress-played" id="progress-played"></div>
+                  <div class="progress-thumb" id="progress-thumb"></div>
+                </div>
+                <div class="progress-tip" id="progress-tip">00:00</div>
+              </div>
+              <div class="controls-row">
+                <button class="ctrl-btn primary" id="btn-play" title="播放/暂停">
+                  <span class="ico" id="icon-play" data-icon="play"></span>
+                </button>
+                <button class="ctrl-btn" id="btn-prev" title="上一集">
+                  <span class="ico" data-icon="prev"></span>
+                </button>
+                <button class="ctrl-btn" id="btn-next" title="下一集">
+                  <span class="ico" data-icon="next"></span>
+                </button>
+                <div class="time-text" id="player-time">00:00 / 00:00</div>
+                <div class="spacer"></div>
+                <button class="ctrl-btn text-btn" id="btn-danmaku" title="弹幕开关">弹</button>
+                <div class="speed-wrap" id="speed-wrap">
+                  <button class="ctrl-btn text-btn" id="btn-rate" title="倍速">1.00x</button>
+                  <div class="speed-pop hidden" id="speed-pop">
+                    <div class="speed-head">
+                      <span class="speed-title">播放倍速</span>
+                      <span class="speed-value" id="speed-value">1.00x</span>
+                    </div>
+                    <div class="speed-row">
+                      <button class="speed-step" id="speed-minus" type="button">−</button>
+                      <input class="speed-range" id="speed-range" type="range" min="0.5" max="3" step="0.01" value="1" />
+                      <button class="speed-step" id="speed-plus" type="button">+</button>
+                    </div>
+                    <div class="speed-presets">
+                      <button data-speed="0.75" type="button">0.75x</button>
+                      <button data-speed="1" type="button">1.0x</button>
+                      <button data-speed="1.25" type="button">1.25x</button>
+                      <button data-speed="1.5" type="button">1.5x</button>
+                      <button data-speed="2" type="button">2.0x</button>
+                      <button data-speed="3" type="button">3.0x</button>
+                    </div>
+                  </div>
+                </div>
+                <select class="ctrl-select" id="sel-def" title="清晰度">
+                  <option value="720p">720p 高清</option>
+                  <option value="480p">480p 标清</option>
+                  <option value="360p">360p 流畅</option>
+                </select>
+                <button class="ctrl-btn text-btn" id="btn-download" title="下载本集">
+                  <span class="ico" data-icon="download-small"></span><span>下载</span>
+                </button>
+                <button class="ctrl-btn" id="btn-mute" title="静音">
+                  <span class="ico" id="icon-volume" data-icon="volume"></span>
+                </button>
+                <input class="volume-slider" id="player-volume" type="range" min="0" max="1" step="0.01" value="0.8" />
+                <button class="ctrl-btn" id="btn-fullscreen" title="全屏">
+                  <span class="ico" id="icon-fullscreen" data-icon="fullscreen"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="player-side">
+            <div class="ps-header">
+              <div class="ps-series" id="ps-series"></div>
+              <div class="ps-meta" id="ps-meta"></div>
+            </div>
+            <div class="ps-tabs">
+              <button class="ps-tab active" data-ps-tab="eps">选集</button>
+              <button class="ps-tab" data-ps-tab="summary">剧情</button>
+              <button class="ps-tab" data-ps-tab="comments">评论</button>
+            </div>
+            <div class="ps-content" id="ps-content"></div>
+          </aside>
+        </section>
+
+        <section class="shorts-view hidden" id="shorts-view"></section>
+      </div>
+    </div>
+
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-root"></div>
+
+    <script src="icons.js"></script>
+    <script src="player.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,285 @@
+'use strict';
+
+/**
+ * hongguo-web App SDK 适配层：完整分集约、匿名播放设备注册、取流与离线解密。
+ * 所有缓存/设备文件都落在桌面端 data 目录，不写系统盘。
+ */
+const fs = require('fs');
+const path = require('path');
+
+let sdk = null;
+
+function isAppVid(vid) {
+  return /^\d{1,30}$/.test(String(vid || ''));
+}
+
+function randomDeviceId() {
+  // 上游签名要求 10~24 位数字且首位非 0
+  let s = String(1 + Math.floor(Math.random() * 9));
+  for (let i = 0; i < 15; i++) s += String(Math.floor(Math.random() * 10));
+  return s;
+}
+
+function readOrCreateDeviceId(dataDir) {
+  const file = path.join(dataDir, 'sdk-device-id.txt');
+  try {
+    const old = fs.readFileSync(file, 'utf8').trim();
+    if (/^[1-9]\d{9,23}$/.test(old)) return old;
+  } catch (_) {}
+  const id = randomDeviceId();
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(file, id + '\n', 'utf8');
+  } catch (_) {}
+  return id;
+}
+
+function init(dataDir) {
+  if (sdk) return sdk;
+  fs.mkdirSync(dataDir, { recursive: true });
+  process.env.HONGGUO_CONFIG = path.join(__dirname, '..', '..', 'vendor', 'hg', 'config.json');
+  process.env.HONGGUO_KEYS_FILE = path.join(dataDir, 'sdk-keys.json');
+  process.env.HONGGUO_STREAM_CACHE = path.join(dataDir, 'stream-cache');
+  process.env.HONGGUO_DEVICE_ID = readOrCreateDeviceId(dataDir);
+
+  const Client = require('../../vendor/hg/service/client');
+  const HgStream = require('../../vendor/hg/service/stream');
+  const AppSource = require('../../vendor/hg/service/app-source');
+
+  sdk = { dataDir, Client, HgStream, AppSource };
+  return sdk;
+}
+
+function requireSdk() {
+  if (!sdk) throw new Error('App SDK 尚未初始化');
+  return sdk;
+}
+
+const EPISODE_INFLIGHT = new Map();
+
+async function getEpisodes(seriesId) {
+  const sid = String(seriesId);
+  const pending = EPISODE_INFLIGHT.get(sid);
+  if (pending) return pending;
+  const task = (async () => {
+    const { Client } = requireSdk();
+    const detail = await Client.getEpisodes(sid);
+    const list = Array.isArray(detail && detail.episodes) ? detail.episodes : [];
+    const items = list
+      .map((e, i) => ({
+        index: i + 1,
+        episode_no: Number(e.index) || i + 1,
+        item_id: String(e.vid || ''),
+        summary: e.title || '',
+        cover: e.cover || '',
+        duration: Number(e.duration) || 0,
+      }))
+      .filter((e) => e.item_id);
+    items.sort((a, b) => a.episode_no - b.episode_no);
+    items.forEach((e, i) => {
+      e.index = i + 1;
+    });
+    const meta = (detail && detail.meta) || {};
+    return {
+      firstVid: items.length ? items[0].item_id : '',
+      items,
+      count: items.length,
+      episode_cnt: Number(meta.episode_cnt) || items.length,
+      meta: {
+        title: meta.title || '',
+        abstract: meta.abstract || '',
+        cover: meta.cover || '',
+        status: meta.status || '',
+        tags: meta.tags || [],
+        category: meta.category || [],
+      },
+      source: 'app',
+    };
+  })();
+  EPISODE_INFLIGHT.set(sid, task);
+  try {
+    return await task;
+  } finally {
+    EPISODE_INFLIGHT.delete(sid);
+  }
+}
+
+/** 读取 MP4 的 mvhd 时长和视频轨 tkhd 宽高（仅用于播放器 UI 展示）。 */
+function probeMp4(filePath) {
+  const out = { duration: 0, width: 0, height: 0 };
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const fileLen = fs.fstatSync(fd).size;
+    let pos = 0;
+    let moov = null;
+    const head = Buffer.alloc(16);
+    while (pos + 8 <= fileLen) {
+      const n = fs.readSync(fd, head, 0, 16, pos);
+      if (n < 8) break;
+      let size = head.readUInt32BE(0);
+      const type = head.toString('latin1', 4, 8);
+      let headerSize = 8;
+      if (size === 1) {
+        if (n < 16) break;
+        const hi = head.readUInt32BE(8);
+        const lo = head.readUInt32BE(12);
+        size = hi * 4294967296 + lo;
+        headerSize = 16;
+      } else if (size === 0) {
+        size = fileLen - pos;
+      }
+      if (!size || size < headerSize) break;
+      if (type === 'moov') {
+        const buf = Buffer.alloc(size);
+        fs.readSync(fd, buf, 0, size, pos);
+        moov = buf;
+        break;
+      }
+      pos += size;
+    }
+    if (!moov) return out;
+
+    const children = (buf, start, end) => {
+      const boxes = [];
+      let p = start;
+      while (p + 8 <= end) {
+        let size = buf.readUInt32BE(p);
+        const type = buf.toString('latin1', p + 4, p + 8);
+        let hdr = 8;
+        if (size === 1) {
+          if (p + 16 > end) break;
+          size = buf.readUInt32BE(p + 8) * 4294967296 + buf.readUInt32BE(p + 12);
+          hdr = 16;
+        } else if (size === 0) {
+          size = end - p;
+        }
+        if (size < hdr || p + size > end) break;
+        boxes.push({ type, start: p, payload: p + hdr, end: p + size, size });
+        p += size;
+      }
+      return boxes;
+    };
+
+    const moovBoxes = children(moov, 0, moov.length);
+    for (const b of moovBoxes) {
+      if (b.type === 'mvhd' && b.end - b.payload >= 20) {
+        const ver = moov[b.payload];
+        if (ver === 1 && b.end - b.payload >= 32) {
+          const timescale = moov.readUInt32BE(b.payload + 20);
+          const dur = moov.readUInt32BE(b.payload + 24) * 4294967296 + moov.readUInt32BE(b.payload + 28);
+          if (timescale > 0) out.duration = dur / timescale;
+        } else {
+          const timescale = moov.readUInt32BE(b.payload + 12);
+          const dur = moov.readUInt32BE(b.payload + 16);
+          if (timescale > 0) out.duration = dur / timescale;
+        }
+      }
+    }
+    for (const b of moovBoxes) {
+      if (b.type !== 'trak') continue;
+      const trakBoxes = children(moov, b.payload, b.end);
+      let isVideo = false;
+      let tw = 0;
+      let th = 0;
+      for (const tb of trakBoxes) {
+        if (tb.type === 'tkhd' && tb.end - tb.payload >= 8) {
+          tw = moov.readUInt32BE(tb.end - 8) / 65536;
+          th = moov.readUInt32BE(tb.end - 4) / 65536;
+        } else if (tb.type === 'mdia') {
+          const mdiaBoxes = children(moov, tb.payload, tb.end);
+          for (const mb of mdiaBoxes) {
+            if (mb.type === 'hdlr' && mb.end - mb.payload >= 12) {
+              const handler = moov.toString('latin1', mb.payload + 8, mb.payload + 12);
+              if (handler === 'vide') isVideo = true;
+            }
+          }
+        }
+      }
+      if (isVideo && tw > 0 && th > 0) {
+        out.width = Math.round(tw);
+        out.height = Math.round(th);
+        break;
+      }
+    }
+  } catch (_) {
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+  return out;
+}
+
+function definitionFromHeight(h) {
+  const n = Number(h) || 0;
+  if (n >= 1080) return '1080p';
+  if (n >= 720) return '720p';
+  if (n >= 480) return '480p';
+  return '360p';
+}
+
+/**
+ * 准备一集可直链播放的明文 MP4。
+ * 浏览器播放不允许 BVC2（黑屏无提示），下载/离线路径允许。
+ */
+async function preparePlayback(vid, quality, opts = {}) {
+  const id = String(vid || '');
+  if (!isAppVid(id)) throw new Error('无效的 App 分集编号');
+  const { HgStream, AppSource } = requireSdk();
+  const q = ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
+  const allowBvc2 = !!opts.allowBvc2;
+  let filePath;
+  try {
+    filePath = await HgStream.ensureDecrypted(id, q, { allowBvc2 });
+  } catch (e) {
+    if (e && e.code === AppSource.ERR_BVC2_ONLY) {
+      const err = new Error('本集仅提供 ByteVC2（H.266/VVC）片源，当前播放器无法解码；可下载后使用支持 VVC 的播放器观看');
+      err.code = 'BVC2_ONLY';
+      throw err;
+    }
+    throw e;
+  }
+  const probe = probeMp4(filePath);
+  const duration = probe.duration || Number(opts.durationHint) || 0;
+  const width = probe.width || (q === '1080p' ? 1920 : q === '720p' ? 1280 : q === '480p' ? 854 : 640);
+  const height = probe.height || (q === '1080p' ? 1080 : q === '720p' ? 720 : q === '480p' ? 480 : 360);
+  return {
+    filePath,
+    definition: definitionFromHeight(height),
+    requestedDefinition: q,
+    width,
+    height,
+    duration,
+    codec: allowBvc2 ? 'auto' : 'h264/hevc',
+  };
+}
+
+/** 下一集预加载：只探测/解密缓存，不抛给 UI。 */
+async function prewarm(vid, quality) {
+  if (!isAppVid(vid)) return false;
+  const q = ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
+  const { HgStream } = requireSdk();
+  await HgStream.ensureDecrypted(String(vid), q, { allowBvc2: false });
+  return true;
+}
+
+/** 预加载某部剧指定集：先取分集（会写入内存缓存）再预解密首集/指定集。 */
+async function prewarmSeries(seriesId, quality, index = 0) {
+  const full = await getEpisodes(String(seriesId));
+  const items = (full && full.items) || [];
+  const ep = items[Math.max(0, Math.min(Number(index) || 0, items.length - 1))];
+  if (!ep || !ep.item_id) return false;
+  await prewarm(ep.item_id, quality);
+  return ep.item_id;
+}
+
+module.exports = {
+  init,
+  isAppVid,
+  getEpisodes,
+  preparePlayback,
+  prewarm,
+  prewarmSeries,
+  probeMp4,
+};
