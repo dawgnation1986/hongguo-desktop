@@ -318,6 +318,7 @@
     feedEntries: new Map(),
     homeFeedLoading: false,
     cache: { detail: new Map(), episodes: new Map(), rank: new Map(), category: new Map(), search: new Map() },
+    detailPrewarmTried: new Set(),
     searchTotalPages: 1,
     suggestItems: [],
     suggestIndex: -1,
@@ -2938,6 +2939,19 @@
       </div>
     </div>`);
     if (!state.detailCastCache.has(String(s.series_id))) loadDetailCast(s.series_id);
+    prewarmDetailCurrent(s.series_id, eps, startEp - 1);
+  }
+
+  /** 详情页打开后后台预解密当前续播/首集：点“播放”时通常直接命中缓存。 */
+  function prewarmDetailCurrent(seriesId, episodes, index) {
+    if (!seriesId || !Array.isArray(episodes) || state.settings.preloadNext === false) return;
+    const ep = episodes[Math.max(0, Math.min(Number(index) || 0, episodes.length - 1))];
+    if (!ep || !ep.item_id) return;
+    const definition = ['720p', '480p', '360p'].includes(state.settings.definition) ? state.settings.definition : '720p';
+    const key = `${ep.item_id}:${definition}`;
+    if (state.detailPrewarmTried.has(key)) return;
+    state.detailPrewarmTried.add(key);
+    window.hongguo.stream.prewarm({ itemId: String(ep.item_id), definition }).catch(() => {});
   }
 
   function updateFavoriteButtons(seriesId) {

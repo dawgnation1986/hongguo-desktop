@@ -11,13 +11,17 @@
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 > `vendor/drama` 中的播放取流与账号云同步模块来自 `jackotom/hongguo-drama`（GPL-3.0-only），来源与授权说明见 `vendor/drama/NOTICE.md`。
 
-## 功能（v1.9.0）
+## 功能（v1.9.1）
 
 - **播放空响应与加载慢修复**：
   - 集成分支版 App 取流链路（`vendor/drama/app-source.js`）：每次取流内部动态多路由（video_tab / preload_current / player_b / player_a / models / legacy）并自动轮换播放身份，取代旧链路连续空响应后 30 秒起步、最高 5 分钟的全局冷却
-  - 取流成功拿到 `contentKey` 后直接走本地 CENC 解密成标准 MP4，并复用原有缓存命名与并发去重；实测同一集从进入取流到可播放约 2.0-2.3 秒，预取下一集也在 2.3 秒左右完成
+  - 取流成功拿到 `contentKey` 后直接走本地 CENC 解密成标准 MP4，并复用原有缓存命名与并发去重；实测网络与上游正常时取流到可播放约 2.0-2.3 秒；v1.9.1 进一步把播放设备注册、详情页预解密和片源并发分片下载提前并行处理
   - 失败文案统一为「上游本次没有返回片源（空响应），已自动更换线路和播放身份」，不再出现「已暂停请求 84 秒后再试」的循环倒计时；错误提示 toast 按消息去重，不会叠出多条
   - 开播后只预取下一集（不再同时预取下 2 集），切换剧集或离开播放器时自动清理预取定时器，减少并发抢占上游
+- **v1.9.1 首集起播进一步提速**：
+  - 应用启动时后台预热匿名播放设备身份，把原本落在首集播放上的约 1 秒设备注册开销提前到首页加载阶段完成
+  - 详情页加载后后台预解密当前续播/首集，并与点击「播放」的取流请求共享同一个 Promise，避免重复取流和排队等待；实测在详情页停留 2.5 秒后点击播放，到视频可播约 0.6 秒
+  - 片源下载改为 HEAD 获取长度后 5 路 Range 并发分片（保留不支持 Range 时的单连接回退），避免 CDN 单连接 300KB/s 限速时整集下载拖到几十秒；实测本机网络下从 37 秒降到 4.6 秒，网络顺畅时约 1 秒出头
 - **红果账号云端同步（登录关联 / 双向同步）**：
   - 新增 `src/main/cloud.ts`，适配 `vendor/drama/account-session.js` 的完整账号服务：登录后自动用官网 Cookie 建立可写的红果账号云会话，账号切换时自动重建
   - **观看进度**：播放中节流上报 `/reading/bookapi/read_progress/upload/v1/` 并同步刷新 `read_history`；我的主页可一键开启/关闭云端进度同步，也可「补传本机历史」（最多最近 50 条，不覆盖云端更新时间更新的记录）
@@ -118,7 +122,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.9.0-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
+1. 解压 `dist/HongGuoDesktop-1.9.1-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -177,7 +181,7 @@ npm install                 # 运行依赖 heic-convert；devDependencies：type
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.9.0-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.9.1-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -245,6 +249,12 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.9.1（2026-12-23）
+
+- 首集起播延迟优化：启动后台预热播放设备身份；详情页预解密当前集并与播放请求并发去重；HTTP 直链下载改为 HEAD + 5 路 2MB Range 分片并发
+- 端到端实测：详情页停留 2.5 秒后点击播放，600ms 视频进入 readyState 4；详情预加载不产生额外错误 toast
+- 保留不支持 Range 时的完整下载回退与缓存/并发解密去重
 
 ### v1.9.0（2026-12-23）
 

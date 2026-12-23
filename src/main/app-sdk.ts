@@ -328,8 +328,35 @@ function friendlyUpstreamError(e) {
   return null;
 }
 
+/** 后台预热播放设备身份：首次注册约 1 秒，提前与首页/详情加载并行，避免首集开播等这 1 秒。 */
+async function warmPlaybackDevice() {
+  const { DramaSource } = requireSdk();
+  const pd = require('../../vendor/drama/playback-device');
+  if (!pd || typeof pd.getPlaybackDevice !== 'function') return false;
+  await pd.getPlaybackDevice(DramaSource.requestJson);
+  return true;
+}
+
+const RESOLVE_INFLIGHT = new Map();
+
 /** 解析一集的可播放明文 MP4：新版取流优先，失败才退回旧 SDK 路径。 */
-async function resolvePlayableFile(id, q, allowBvc2) {
+function resolvePlayableFile(id, q, allowBvc2) {
+  const { HgStream } = requireSdk();
+  const cached = HgStream.cachedPath(id, q);
+  if (cached) return Promise.resolve(cached);
+  const key = `${id}|${q}|${allowBvc2 ? 'bvc2' : 'std'}`;
+  const pending = RESOLVE_INFLIGHT.get(key);
+  if (pending) return pending;
+  const task = resolvePlayableFileInner(id, q, allowBvc2);
+  RESOLVE_INFLIGHT.set(key, task);
+  task.then(
+    () => RESOLVE_INFLIGHT.delete(key),
+    () => RESOLVE_INFLIGHT.delete(key)
+  );
+  return task;
+}
+
+async function resolvePlayableFileInner(id, q, allowBvc2) {
   const { HgStream, AppSource, DramaSource } = requireSdk();
   const cached = HgStream.cachedPath(id, q);
   if (cached) return cached;
@@ -411,5 +438,6 @@ module.exports = {
   preparePlayback,
   prewarm,
   prewarmSeries,
+  warmPlaybackDevice,
   probeMp4,
 };

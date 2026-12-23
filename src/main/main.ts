@@ -614,6 +614,8 @@ app.whenReady().then(async () => {
     api = new HongguoAPI({ dataDir: DATA_DIR });
     const workerPath = path.join(__dirname, '..', '..', 'assets', 'decrypt-worker.txt');
     appSdk.init(DATA_DIR);
+    // 播放设备注册约需 1 秒，与窗口创建/首页加载并行预热，首集起播不再等待
+    appSdk.warmPlaybackDevice().catch((e) => log('[app-sdk] playback device warmup failed: ' + (e && e.message)));
     streamServer = new StreamServer({ workerPath, log });
     await streamServer.start();
     downloads = new DownloadManager({

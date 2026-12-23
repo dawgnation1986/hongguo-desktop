@@ -63,27 +63,161 @@ async function videoTrack(vid, quality, opts) {
 
 // ==================== 下载 ====================
 
-/** 带临时文件的下载（失败自动清理），返回写入的字节数。 */
+/** 解析 Content-Range: bytes 0-262143/9885397 中的总长度；失败返回 -1。 */
+function parseContentRangeTotal(value) {
+  const m = /bytes\s+(\d+)-(\d+)\/(\d+)/i.exec(String(value || ''));
+  if (!m) return -1;
+  const total = Number(m[3]);
+  return Number.isFinite(total) && total > 0 ? total : -1;
+}
+
+function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+/** 下载一段 Range（含重试），返回 Buffer。 */
+async function fetchRange(url, start, end, attempt = 0) {
+  let res;
+  try {
+    res = await Http.send({
+      url,
+      method: 'GET',
+      timeoutMs: 60000,
+      headers: { 'user-agent': 'Mozilla/5.0', Range: `bytes=${start}-${end}` },
+    });
+    if (res.status === 200) return { full: true, body: res.body };
+    if (res.status !== 206) throw new Error('下载失败 HTTP ' + res.status);
+    return { full: false, body: res.body, total: parseContentRangeTotal(res.header('content-range')) };
+  } catch (e) {
+    if (attempt < 2) {
+      await sleep(250 * (attempt + 1));
+      return fetchRange(url, start, end, attempt + 1);
+    }
+    throw e;
+  }
+}
+
+/**
+ * 分片并发下载：CDN 直链支持 Range 时，单连接容易被限速到 300KB/s，
+ * 并发多路分片可把 10MB 片源从几十秒降到 1 秒左右。
+ * 不支持 Range 时退化为单次完整下载。
+ */
 async function download(url, dest) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const tmp = dest + '.part';
-  const res = await Http.send({
-    url,
-    method: 'GET',
-    timeoutMs: 120000,
-    headers: { 'user-agent': 'Mozilla/5.0' },
-  });
-  if (res.status >= 400) {
-    throw new Error('下载失败 HTTP ' + res.status);
-  }
+  const PROBE_BYTES = 256 * 1024;
+  const CHUNK_BYTES = 2 * 1024 * 1024;
+  const CONCURRENCY = 5;
+  let fd = null;
   try {
-    fs.writeFileSync(tmp, res.body);
+    // 先试 HEAD 拿总长度与 Range 支持：通常 100-250ms，比先下 256KB 探测块更省一个来回
+    let total = -1;
+    let headOk = false;
+    try {
+      const head = await Http.send({ url, method: 'HEAD', timeoutMs: 20000, headers: { 'user-agent': 'Mozilla/5.0' } });
+      if (head.status >= 200 && head.status < 300) {
+        const len = Number(head.header('content-length'));
+        const ar = String(head.header('accept-ranges') || '').toLowerCase();
+        if (Number.isFinite(len) && len > 0 && (ar === '' || ar.includes('bytes'))) {
+          total = len;
+          headOk = true;
+        }
+      }
+    } catch (_) { /* HEAD 失败则回退 Range 探测 */ }
+
+    if (!headOk) {
+      const probe = await Http.send({
+        url,
+        method: 'GET',
+        timeoutMs: 60000,
+        headers: { 'user-agent': 'Mozilla/5.0', Range: `bytes=0-${PROBE_BYTES - 1}` },
+      });
+      if (probe.status >= 400) throw new Error('下载失败 HTTP ' + probe.status);
+      if (probe.status === 200) {
+        fs.writeFileSync(tmp, probe.body);
+        fs.renameSync(tmp, dest);
+        return probe.body.length;
+      }
+      const first = probe.body;
+      total = parseContentRangeTotal(probe.header('content-range'));
+      if (probe.status !== 206 || total <= 0) {
+        fs.writeFileSync(tmp, first);
+        fs.renameSync(tmp, dest);
+        return first.length;
+      }
+      if (first.length >= total) {
+        fs.writeFileSync(tmp, first.subarray(0, total));
+        fs.renameSync(tmp, dest);
+        return total;
+      }
+      fd = fs.openSync(tmp, 'w');
+      fs.ftruncateSync(fd, total);
+      fs.writeSync(fd, first, 0, first.length, 0);
+      const rest = await downloadRanges(url, fd, total, first.length, CHUNK_BYTES, CONCURRENCY);
+      if (rest !== 0) {
+        fs.closeSync(fd);
+        fd = null;
+        fs.renameSync(tmp, dest);
+        return rest;
+      }
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = null;
+      fs.renameSync(tmp, dest);
+      return total;
+    }
+
+    fd = fs.openSync(tmp, 'w');
+    fs.ftruncateSync(fd, total);
+    const fullSize = await downloadRanges(url, fd, total, 0, CHUNK_BYTES, CONCURRENCY);
+    if (fullSize !== 0) {
+      fs.closeSync(fd);
+      fd = null;
+      fs.renameSync(tmp, dest);
+      return fullSize;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, dest);
+    return total;
   } catch (e) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (ignore) { /* 忽略 */ }
+      fd = null;
+    }
     try { fs.unlinkSync(tmp); } catch (ignore) { /* 忽略 */ }
     throw e;
   }
-  fs.renameSync(tmp, dest);
-  return res.body.length;
+}
+
+/** 并发下载 [from, total) 的所有分片。返回 0 表示正常写入；返回 >0 表示某节点忽略 Range 并已写入完整文件大小。 */
+async function downloadRanges(url, fd, total, from, chunkBytes, concurrency) {
+  const ranges = [];
+  for (let pos = from; pos < total; pos += chunkBytes) {
+    ranges.push({ start: pos, end: Math.min(total, pos + chunkBytes) - 1 });
+  }
+  let next = 0;
+  let fullResult = 0;
+  const worker = async () => {
+    for (;;) {
+      if (fullResult) return;
+      const idx = next++;
+      if (idx >= ranges.length) return;
+      const r = ranges[idx];
+      const part = await fetchRange(url, r.start, r.end);
+      if (part.full) {
+        if (part.body.length < total) throw new Error('下载响应不完整');
+        fs.writeSync(fd, part.body, 0, total, 0);
+        fullResult = part.body.length;
+        return;
+      }
+      const expect = r.end - r.start + 1;
+      const buf = part.body.length >= expect ? part.body.subarray(0, expect) : part.body;
+      if (buf.length !== expect) throw new Error(`下载分片不完整（${buf.length}/${expect}）`);
+      fs.writeSync(fd, buf, 0, buf.length, r.start);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, ranges.length) }, () => worker()));
+  return fullResult;
 }
 
 // ==================== 离线解密 ====================
