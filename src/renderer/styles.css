@@ -6906,3 +6906,35 @@ body[data-theme="card"] .me-recent-bar {
     display: none;
   }
 }
+
+/* ================= v1.7.1 完整分集临时受限提示 ================= */
+
+.side-ep-note-action {
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.side-ep-note-action > span {
+  flex: 1;
+  min-width: 150px;
+}
+
+.side-ep-note-action .btn {
+  height: 28px;
+  padding: 0 10px;
+  margin-left: 20px;
+  font-size: 12px;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.side-ep-note-action .btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.side-ep-note-action .btn .ico {
+  width: 14px;
+  height: 14px;
+}

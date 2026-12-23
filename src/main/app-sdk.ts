@@ -21,16 +21,27 @@ function randomDeviceId() {
   return s;
 }
 
-function readOrCreateDeviceId(dataDir) {
-  const file = path.join(dataDir, 'sdk-device-id.txt');
+function isValidDeviceId(value) {
+  return /^[1-9]\d{9,23}$/.test(String(value || '').trim());
+}
+
+/**
+ * 设备身份统一交给 vendor SDK 的 KeyStore 保存（sdk-keys.json）。
+ * 这样上游拒绝 device_id 时 SDK 的 rotateDeviceId 能真正生效并持久化；
+ * 旧版本写下的 sdk-device-id.txt 只作为首次迁移来源。
+ */
+function ensureDeviceIdentity(dataDir) {
+  const { store: getKeyStore } = require('../../vendor/hg/core/keystore');
+  const keyStore = getKeyStore();
+  if (isValidDeviceId(keyStore.deviceId())) return keyStore.deviceId();
+  let legacy = '';
   try {
-    const old = fs.readFileSync(file, 'utf8').trim();
-    if (/^[1-9]\d{9,23}$/.test(old)) return old;
+    legacy = fs.readFileSync(path.join(dataDir, 'sdk-device-id.txt'), 'utf8').trim();
   } catch (_) {}
-  const id = randomDeviceId();
+  const id = isValidDeviceId(legacy) ? legacy : randomDeviceId();
+  keyStore.setDeviceId(id);
   try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(file, id + '\n', 'utf8');
+    fs.writeFileSync(path.join(dataDir, 'sdk-device-id.txt'), id + '\n', 'utf8');
   } catch (_) {}
   return id;
 }
@@ -41,7 +52,9 @@ function init(dataDir) {
   process.env.HONGGUO_CONFIG = path.join(__dirname, '..', '..', 'vendor', 'hg', 'config.json');
   process.env.HONGGUO_KEYS_FILE = path.join(dataDir, 'sdk-keys.json');
   process.env.HONGGUO_STREAM_CACHE = path.join(dataDir, 'stream-cache');
-  process.env.HONGGUO_DEVICE_ID = readOrCreateDeviceId(dataDir);
+  // 不再用 HONGGUO_DEVICE_ID 覆盖设备身份：environment 来源会被 SDK 视为不可轮换
+  delete process.env.HONGGUO_DEVICE_ID;
+  ensureDeviceIdentity(dataDir);
 
   const Client = require('../../vendor/hg/service/client');
   const HgStream = require('../../vendor/hg/service/stream');
@@ -58,44 +71,82 @@ function requireSdk() {
 
 const EPISODE_INFLIGHT = new Map();
 
+function episodeCachePath(dataDir, sid) {
+  const safe = String(sid || '').replace(/[^0-9A-Za-z_-]/g, '_');
+  return path.join(dataDir, 'episodes-cache', `${safe}.json`);
+}
+
+function readEpisodeDiskCache(sid) {
+  try {
+    const { dataDir } = requireSdk();
+    const raw = JSON.parse(fs.readFileSync(episodeCachePath(dataDir, sid), 'utf8'));
+    const payload = raw && raw.payload;
+    if (payload && Array.isArray(payload.items) && payload.items.length) {
+      return { ...payload, cached: true };
+    }
+  } catch (_) {}
+  return null;
+}
+
+function writeEpisodeDiskCache(sid, payload) {
+  try {
+    const { dataDir } = requireSdk();
+    const dir = path.join(dataDir, 'episodes-cache');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = episodeCachePath(dataDir, sid);
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), payload }), 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (_) {}
+}
+
 async function getEpisodes(seriesId) {
   const sid = String(seriesId);
   const pending = EPISODE_INFLIGHT.get(sid);
   if (pending) return pending;
   const task = (async () => {
     const { Client } = requireSdk();
-    const detail = await Client.getEpisodes(sid);
-    const list = Array.isArray(detail && detail.episodes) ? detail.episodes : [];
-    const items = list
-      .map((e, i) => ({
-        index: i + 1,
-        episode_no: Number(e.index) || i + 1,
-        item_id: String(e.vid || ''),
-        summary: e.title || '',
-        cover: e.cover || '',
-        duration: Number(e.duration) || 0,
-      }))
-      .filter((e) => e.item_id);
-    items.sort((a, b) => a.episode_no - b.episode_no);
-    items.forEach((e, i) => {
-      e.index = i + 1;
-    });
-    const meta = (detail && detail.meta) || {};
-    return {
-      firstVid: items.length ? items[0].item_id : '',
-      items,
-      count: items.length,
-      episode_cnt: Number(meta.episode_cnt) || items.length,
-      meta: {
-        title: meta.title || '',
-        abstract: meta.abstract || '',
-        cover: meta.cover || '',
-        status: meta.status || '',
-        tags: meta.tags || [],
-        category: meta.category || [],
-      },
-      source: 'app',
-    };
+    try {
+      const detail = await Client.getEpisodes(sid);
+      const list = Array.isArray(detail && detail.episodes) ? detail.episodes : [];
+      const items = list
+        .map((e, i) => ({
+          index: i + 1,
+          episode_no: Number(e.index) || i + 1,
+          item_id: String(e.vid || ''),
+          summary: e.title || '',
+          cover: e.cover || '',
+          duration: Number(e.duration) || 0,
+        }))
+        .filter((e) => e.item_id);
+      items.sort((a, b) => a.episode_no - b.episode_no);
+      items.forEach((e, i) => {
+        e.index = i + 1;
+      });
+      if (!items.length) throw new Error('App 未返回剧集列表（空 data，疑似风控）');
+      const meta = (detail && detail.meta) || {};
+      const payload = {
+        firstVid: items[0].item_id,
+        items,
+        count: items.length,
+        episode_cnt: Number(meta.episode_cnt) || items.length,
+        meta: {
+          title: meta.title || '',
+          abstract: meta.abstract || '',
+          cover: meta.cover || '',
+          status: meta.status || '',
+          tags: meta.tags || [],
+          category: meta.category || [],
+        },
+        source: 'app',
+      };
+      writeEpisodeDiskCache(sid, payload);
+      return payload;
+    } catch (e) {
+      const cached = readEpisodeDiskCache(sid);
+      if (cached) return cached;
+      throw e;
+    }
   })();
   EPISODE_INFLIGHT.set(sid, task);
   try {

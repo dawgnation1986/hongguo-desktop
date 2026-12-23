@@ -425,8 +425,12 @@
       }
       if (wasLimited) detail.series.right_text = `全${detail.series.episode_cnt || episodes.items.length}集`;
     }
+    const episodeItems = episodes.items || [];
+    const episodesComplete = episodeItems.length > 0 && episodeItems.every((e) => e && e.item_id);
     state.cache.detail.set(seriesId, detail);
-    state.cache.episodes.set(seriesId, episodes);
+    // 不缓存缺 item_id 的网页试看占位集，避免一次 App 接口限流把整个会话锁死在“前 5 集”
+    if (episodes.source === 'app' || episodesComplete) state.cache.episodes.set(seriesId, episodes);
+    else state.cache.episodes.delete(seriesId);
     return { detail, episodes };
   }
 
@@ -464,8 +468,9 @@
     return Math.max(0, limit);
   }
 
-  function showRestrictedToast(epNo, freeCount) {
-    if (freeCount > 0) showToast(`第 ${epNo} 集为受限内容，官网网页端当前仅开放前 ${freeCount} 集`, 'info');
+  function showRestrictedToast(epNo, freeCount, temporary = false) {
+    if (temporary) showToast(`第 ${epNo} 集暂未获取到完整分集，点击“重新获取完整分集”重试`, 'info');
+    else if (freeCount > 0) showToast(`第 ${epNo} 集为受限内容，官网网页端当前仅开放前 ${freeCount} 集`, 'info');
     else showToast('该剧当前暂无可播放的分集', 'info');
   }
 
@@ -1131,7 +1136,9 @@
     let episodesObj = state.cache.episodes.get(sid);
     if (!episodesObj || !Array.isArray(episodesObj.items) || !episodesObj.items.length) {
       episodesObj = await window.hongguo.api.getEpisodes(sid);
-      if (episodesObj && Array.isArray(episodesObj.items) && episodesObj.items.length) {
+      const itemsNow = (episodesObj && episodesObj.items) || [];
+      const completeNow = itemsNow.length > 0 && itemsNow.every((e) => e && e.item_id);
+      if (completeNow) {
         state.cache.episodes.set(sid, episodesObj);
       }
     }
@@ -2626,6 +2633,7 @@
     const s = ctx.series;
     const eps = ctx.episodes;
     const freeCount = freeCountFor(s, eps);
+    const episodesIncomplete = eps.some((ep) => ep && !ep.item_id);
     const resume = state.history.find((h) => h.series_id === s.series_id && h.progress > 2);
     const startEp = resume ? Math.min(Math.max(1, resume.item_index), eps.length || 1) : 1;
     const ratings = s.rating !== null && s.rating !== undefined ? Number(s.rating).toFixed(1) : '';
@@ -2718,9 +2726,18 @@
         </section>
 
         <section class="section detail-ep-section">
-          <div class="section-head"><h2>选集</h2><span class="section-sub">共 ${eps.length} 集${freeCount < eps.length ? (freeCount > 0 ? `，官网网页端仅开放前 ${freeCount} 集` : '，当前无可播放分集') : '，均已开放'}</span></div>
+          <div class="section-head"><h2>选集</h2><span class="section-sub">${
+            episodesIncomplete
+              ? `完整分集接口这次未返回数据，当前仅前 ${freeCount} 集可播放`
+              : `共 ${eps.length} 集${freeCount < eps.length ? (freeCount > 0 ? `，官网网页端仅开放前 ${freeCount} 集` : '，当前无可播放分集') : '，均已开放'}`
+          }</span></div>
           ${detailRangeTabs}
           <div class="episode-grid">${epButtons}</div>
+          ${
+            episodesIncomplete
+              ? `<div class="side-ep-note side-ep-note-action">${ICON('info')}<span>App 完整分集这次没有返回，当前显示官网试看的前 ${freeCount} 集；通常稍后重试即可恢复。</span><button class="btn small ghost" data-action="detail-refresh-episodes" data-series-id="${esc(s.series_id)}">${ICON('refresh')}<span>重新获取完整分集</span></button></div>`
+              : ''
+          }
           <div class="ep-summary-box" id="detail-ep-summary">${renderEpSummaryInner(rangeStart)}</div>
         </section>
 
@@ -2781,6 +2798,62 @@
     if (el) el.innerHTML = renderEpSummaryInner(index);
   }
 
+  async function refreshPlayerEpisodes() {
+    const p = state.player;
+    if (!p) return;
+    const sid = String(p.series.series_id || '');
+    if (!sid) return;
+    const curEp = p.episodes[p.index];
+    const curItemId = curEp && curEp.item_id ? String(curEp.item_id) : '';
+    showToast('正在重新获取完整分集…', 'info');
+    try {
+      const { detail, episodes } = await getSeriesData(sid, true);
+      if (state.player !== p) return;
+      const items = (episodes && episodes.items) || [];
+      if (!items.length) {
+        showToast('仍未获取到分集，请稍后再试', 'error');
+        return;
+      }
+      p.series = { ...p.series, ...(detail.series || {}) };
+      p.episodes = items;
+      if (curItemId) {
+        const same = items.findIndex((e) => String(e.item_id || '') === curItemId);
+        p.index = same >= 0 ? same : Math.min(p.index, items.length - 1);
+      } else {
+        p.index = Math.min(p.index, items.length - 1);
+      }
+      p.epRangeStart = clampEpisodeRange(p.index, items.length);
+      populatePlayerHeader();
+      renderSidePanel();
+      const available = freeCountFor(p.series, p.episodes);
+      if (available >= items.length) showToast(`已恢复完整分集（共 ${items.length} 集）`, 'success');
+      else showToast(`完整分集接口仍受限，当前可播放前 ${available} 集，请稍后再试`, 'error');
+    } catch (e) {
+      showToast((e && e.message) || '重新获取完整分集失败', 'error');
+    }
+  }
+
+  async function refreshDetailEpisodes() {
+    const ctx = state.currentDetail;
+    const sid = String((ctx && ctx.series && ctx.series.series_id) || state.detailSeriesId || '');
+    if (!sid) return;
+    showToast('正在重新获取完整分集…', 'info');
+    try {
+      const { detail, episodes } = await getSeriesData(sid, true);
+      if (state.page !== 'detail' || String(state.detailSeriesId) !== sid) return;
+      state.currentDetail = { series: detail.series, recommendations: detail.recommendations || [], episodes: episodes.items || [] };
+      renderDetailContent();
+      const available = freeCountFor(detail.series, episodes.items || []);
+      if (episodes.items && episodes.items.length && available >= episodes.items.length) {
+        showToast(`已恢复完整分集（共 ${episodes.items.length} 集）`, 'success');
+      } else {
+        showToast('完整分集接口仍未返回，请稍后再试', 'error');
+      }
+    } catch (e) {
+      showToast((e && e.message) || '重新获取完整分集失败', 'error');
+    }
+  }
+
   async function playFromDetail(epIndex, startTime = 0) {
     const ctx = state.currentDetail;
     if (!ctx) return;
@@ -2792,7 +2865,7 @@
     const idx = Math.max(0, Math.min(Number(epIndex) || 0, eps.length - 1));
     const freeCount = freeCountFor(ctx.series, eps);
     if (!eps[idx].item_id || (idx + 1 > freeCount && !startTime)) {
-      showRestrictedToast(idx + 1, freeCount);
+      showRestrictedToast(idx + 1, freeCount, !eps[idx].item_id);
       return;
     }
     await openPlayer({
@@ -4241,10 +4314,14 @@
     // 侧栏选集 / 评论点击
     els.psContent.addEventListener('click', (e) => {
       const btn = e.target.closest(
-        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"]'
+        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-episodes-refresh"]'
       );
       if (!btn || !state.player) return;
       const p = state.player;
+      if (btn.dataset.action === 'player-episodes-refresh') {
+        refreshPlayerEpisodes();
+        return;
+      }
       if (btn.dataset.action === 'player-comments-more') {
         requestPlayerComments(p, { append: true });
         return;
@@ -4261,7 +4338,7 @@
       const idx = Number(btn.dataset.epIndex);
       const freeCount = freeCountFor(p.series, p.episodes);
       if (!p.episodes[idx].item_id || idx + 1 > freeCount) {
-        showRestrictedToast(idx + 1, freeCount);
+        showRestrictedToast(idx + 1, freeCount, !p.episodes[idx].item_id);
         return;
       }
       if (idx === p.index && p.meta) return;
@@ -4693,13 +4770,20 @@
         })
         .join('');
       const rangeTabs = rangeTabsHTML(p.episodes.length, rangeStart, 'player-range');
+      const episodesIncomplete = p.episodes.some((e) => e && !e.item_id);
       const limitNote =
         freeCount < p.episodes.length
-          ? `<div class="side-ep-note">${ICON('info')}<span>${
-              freeCount > 0
-                ? `官网网页端当前仅开放前 ${freeCount} 集，暂无可用的完整片源`
-                : '官网当前未开放可播放的剧集'
-            }</span></div>`
+          ? `<div class="side-ep-note ${episodesIncomplete ? 'side-ep-note-action' : ''}">${ICON('info')}<span>${
+              episodesIncomplete
+                ? `App 完整分集接口这次没有返回数据，当前先显示官网试看的前 ${freeCount} 集`
+                : freeCount > 0
+                  ? `官网网页端当前仅开放前 ${freeCount} 集，暂无可用的完整片源`
+                  : '官网当前未开放可播放的剧集'
+            }</span>${
+              episodesIncomplete
+                ? `<button class="btn small ghost" data-action="player-episodes-refresh">${ICON('refresh')}<span>重新获取完整分集</span></button>`
+                : ''
+            }</div>`
           : '';
       els.psContent.innerHTML = `${rangeTabs}<div class="side-ep-grid">${btns}</div>${limitNote}`;
       const active = els.psContent.querySelector('.side-ep.active');
@@ -5338,6 +5422,8 @@
         if (sec && sec.scrollIntoView) {
           try { sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
         }
+      } else if (action === 'detail-refresh-episodes') {
+        await refreshDetailEpisodes();
       } else if (action === 'toggle-fav') {
         await toggleFavoriteSeries(el.dataset.seriesId);
       } else if (action === 'fav-remove') {

@@ -667,9 +667,10 @@ const APP_DETAIL_RETRY_DELAY_MS = 400;
 /** 详情缓存 6 小时。 */
 const EPISODE_CACHE_TTL_SEC = 21600;
 
-/** 取 App 详情；空 data 时重试，成功返回解析结果，全部落空才抛错。 */
+/** 取 App 详情；空 data 时重试，必要时轮换本机设备身份，全部落空才抛错。 */
 async function fetchAppEpisodes(sid) {
   let last = null;
+  let rotated = false;
   for (let attempt = 0; attempt <= APP_DETAIL_RETRIES; attempt++) {
     if (attempt > 0) await Safeguards.sleep(APP_DETAIL_RETRY_DELAY_MS);
     const j = await api('POST', '/novel/player/multi_video_detail/v1',
@@ -680,6 +681,14 @@ async function fetchAppEpisodes(sid) {
     const result = parseEpisodeDetail(sid, vd);
     if (result.episodes.length > 0) return result;
     last = new Error('App 未返回剧集列表（空 data，疑似风控）');
+    if (!rotated) {
+      const prevId = IDENTITY && IDENTITY.deviceId;
+      const nextId = Device.rotateDeviceId(BASE_QUERY, IDENTITY, prevId);
+      if (nextId && nextId !== prevId) {
+        rotated = true;
+        Log.warn('App 分集返回空 data，已轮换本机设备身份并重试');
+      }
+    }
   }
   throw last;
 }

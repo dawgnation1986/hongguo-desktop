@@ -10,7 +10,7 @@
 > 非官方客户端，仅供个人学习研究使用；接口与内容版权归原平台所有。
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 
-## 功能（v1.7.0）
+## 功能（v1.7.1）
 
 - **TypeScript 源码与 Node.js 构建**：主进程与渲染层源码均为 `src/**/*.ts`，通过 `tsc` 编译到 `build/`，Electron 入口为 `build/main/main.js`；`npm run build` 由 `tsc` 编译并内联复制静态渲染文件，GitHub 语言统计以 TypeScript 为主（`vendor/hg` 与解密 Worker 标记为 vendored）
 - **抖音式沉浸刷剧（启动默认页）**：
@@ -43,6 +43,8 @@
   - 播放和下载走 App 片源取址 + 内容密钥解包 + 纯 JS CENC 解密，产物为标准明文 MP4，经本地 Range 代理直接喂给 `<video>`，无需 MSE 与 ffmpeg
   - 官网网页端只开放前 5/8/10 集的受限剧集（如第 9 集起受限）现在可以完整播放与下载；旧版 `legacy_play_info` 直链与官网 WASM/MSE 路径保留兜底
   - App 仅提供 BVC2 编码的片源时给出明确提示，不会返回损坏文件
+  - App 分集结果会同时写入 `data/episodes-cache/` 磁盘缓存；上游瞬时返回空 data 时自动轮换本机设备身份并重试，重启或多个页面共用缓存，不再一次失败就锁死在官网试看前 5 集
+  - 若上游临时限流仍未恢复，详情页与播放器侧栏会标明“完整分集接口未返回”，并提供「重新获取完整分集」按钮，恢复后可拿到全部集数
   - 内置纯 JS SM3 实现，解决 Electron 自带 BoringSSL 不提供 `crypto.createHash('sm3')` 的启动报错
 - **首页频道**：默认打开推荐，可切换真人剧、漫剧频道，分类结果支持上一页 / 下一页
 - **30 集分段选集**：详情页与播放器侧栏均每 30 集分段（如 1-30、31-60、61-90、91-96），可点击区间快速定位，切集跨区间自动换页
@@ -102,7 +104,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.7.0-win-x64.zip`
+1. 解压 `dist/HongGuoDesktop-1.7.1-win-x64.zip`
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -161,7 +163,7 @@ npm install                 # 运行依赖 heic-convert；devDependencies：type
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.7.0-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.7.1-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -229,6 +231,14 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.7.1（2026-12-23）
+
+- 修复“多次打开或退出重登后 81 集短剧只剩前 5 集可看”：该现象是 App 完整分集接口瞬时返回空 data（疑似风控）后，主进程回退官网试看集，渲染层又把 81 集占位列表缓存整个会话导致的；账号登录/退出不影响 App SDK 链路，但重新登录会刷新页面并放大请求量
+- 设备身份改为由 `vendor/hg` KeyStore 持久化在 `data/sdk-keys.json`（旧 `sdk-device-id.txt` 自动迁移），不再以 `HONGGUO_DEVICE_ID` 环境变量固定；App 分集返回空 data 时自动轮换 device_id 并重试一次，后续请求使用新身份
+- 成功获取的完整分集写入 `data/episodes-cache/<series_id>.json`，上游临时失败时优先回退该缓存；网页试看占位集不再写入渲染层 `state.cache.episodes`
+- 播放器侧栏与详情页新增「重新获取完整分集」按钮与原因提示，受限点击提示区分临时接口异常与真正的官网试看限制
+- 验证：模拟 App 分集返回空 data 后设备身份自动轮换且重新获取 80 集成功；模拟上游失败读取磁盘缓存 80 集成功；无头 Electron + Playwright 模拟 81 集短剧首次仅返回前 5 集占位，侧栏显示重试按钮，点击后恢复 81 集全部可点选
 
 ### v1.7.0（2026-12-23）
 
