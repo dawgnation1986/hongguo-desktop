@@ -302,6 +302,7 @@
     settingsSection: 'playback',
     settingsDraft: null,
     site: { deviceId: '', deviceInfo: null, unread: 0, items: [], feedbacks: [], loading: false, error: '' },
+    siteDetail: null as any,
     appInfo: { version: '1.0.0', dataDir: '', platform: '' },
     history: [],
     favorites: [],
@@ -5465,7 +5466,7 @@
 
   const UPDATE_PHASE_TEXT = {
     idle: '尚未检查更新',
-    checking: '正在连接 GitHub 与国内镜像检测新版本',
+    checking: '正在连接 GitHub、官网更新通道与国内镜像检测新版本',
     latest: '当前已是最新版本',
     available: '发现新版本，可下载更新包',
     downloading: '正在下载更新包',
@@ -5477,6 +5478,24 @@
     error: '更新失败',
   };
 
+  const UPDATE_CHANNEL_FALLBACK = [
+    { id: 'auto', label: '自动测速（推荐）' },
+    { id: 'site', label: '官网更新通道（不跳 GitHub）' },
+    { id: 'direct', label: 'GitHub 直连' },
+    { id: 'ghfast', label: 'ghfast 国内镜像' },
+    { id: 'ghproxy', label: 'gh-proxy 国内镜像' },
+    { id: 'ghproxy_net', label: 'ghproxy.net 国内镜像' },
+    { id: 'moeyy', label: 'moeyy 国内镜像' },
+    { id: 'llkk', label: 'llkk 国内镜像' },
+    { id: 'ghproxy_cfd', label: 'ghproxy.cfd 国内镜像' },
+    { id: 'ghproxy_org', label: 'gh-proxy.org 国内镜像' },
+  ];
+
+  function progressPercent(value) {
+    const n = Number(value) || 0;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
   function updateStatusText(u) {
     const st = u || state.update || {};
     let text = UPDATE_PHASE_TEXT[st.phase] || UPDATE_PHASE_TEXT.idle;
@@ -5487,7 +5506,7 @@
   function updateBlockHtml() {
     const u = state.update || {};
     const phase = u.phase || 'idle';
-    const pct = Math.max(0, Math.min(100, Math.round((Number(u.progress) || 0) * 100)));
+    const pct = phase === 'downloading' ? Math.max(0, Math.min(99, progressPercent(u.progress))) : progressPercent(u.progress);
     const busy = ['checking', 'downloading', 'verifying', 'extracting', 'comparing', 'applying'].includes(phase);
     const latest = u.latestVersion || '';
     const notes = u.notes ? String(u.notes).split('\n').slice(0, 6).join('<br />') : '';
@@ -5497,6 +5516,8 @@
     let progressHtml = '';
     if (phase === 'downloading') {
       progressHtml = `<div class="update-progress"><div class="update-progress-bar"><span style="width:${pct}%"></span></div><div class="update-meta">${pct}% · ${esc(fmtSize(u.downloaded || 0))} / ${esc(fmtSize(u.total || 0))}${u.speed ? ` · ${esc(fmtSize(u.speed))}/s` : ''}${mirrorName ? ` · ${esc(mirrorName)}` : ''}</div></div>`;
+    } else if (phase === 'verifying') {
+      progressHtml = `<div class="update-progress"><div class="update-progress-bar indeterminate"><span></span></div><div class="update-meta">已下载 ${esc(fmtSize(u.total || u.downloaded || 0))} · 正在校验 SHA256${mirrorName ? ` · ${esc(mirrorName)}` : ''}</div></div>`;
     } else if (phase === 'extracting' || phase === 'comparing') {
       progressHtml = `<div class="update-progress"><div class="update-progress-bar indeterminate"><span></span></div></div>`;
     } else if (phase === 'ready' || phase === 'applying') {
@@ -5543,7 +5564,10 @@
     const u = state.update || {};
     const phase = u.phase || 'idle';
     if (phase === 'downloading') {
-      pill.textContent = `更新 ${Math.round((Number(u.progress) || 0) * 100)}%`;
+      pill.textContent = `更新 ${Math.min(99, progressPercent(u.progress))}%`;
+      pill.classList.remove('hidden');
+    } else if (phase === 'verifying') {
+      pill.textContent = '校验更新包';
       pill.classList.remove('hidden');
     } else if (phase === 'ready' && !(u.plan && u.plan.previewOnly)) {
       pill.textContent = '更新已就绪';
@@ -5551,7 +5575,7 @@
     } else if (phase === 'available') {
       pill.textContent = `发现 v${u.latestVersion || '新版本'}`;
       pill.classList.remove('hidden');
-    } else if (phase === 'checking' || phase === 'verifying' || phase === 'extracting' || phase === 'comparing') {
+    } else if (phase === 'checking' || phase === 'extracting' || phase === 'comparing') {
       pill.textContent = '准备更新';
       pill.classList.remove('hidden');
     } else {
@@ -5607,6 +5631,7 @@
     if ($('#set-close-action')) d.closeAction = val('#set-close-action') === 'exit' ? 'exit' : 'tray';
     if ($('#set-autoupdate')) d.autoUpdate = chk('#set-autoupdate');
     if ($('#set-autodownload')) d.autoDownloadUpdate = chk('#set-autodownload');
+    if ($('#set-update-channel')) d.updateChannel = val('#set-update-channel') || 'auto';
     state.settingsDraft = d;
     return d;
   }
@@ -5621,6 +5646,9 @@
         state.danmakuLayer.setConfig({ size: state.settings.danmakuSize, density: state.settings.danmakuDensity, opacity: state.settings.danmakuOpacity });
       }
       if (state.player) setPlaybackRate(state.settings.playbackRate, false);
+      if (window.hongguo.update && window.hongguo.update.status) {
+        window.hongguo.update.status().then((st) => applyUpdateStatus(st)).catch(() => {});
+      }
       showToast('设置已保存', 'success');
     } catch (e) {
       showToast('保存失败: ' + ((e && e.message) || '请稍后重试'), 'error');
@@ -5712,12 +5740,21 @@
   }
 
   function settingsUpdateHtml(s) {
+    const channels = Array.isArray((state.update || {}).channels) && (state.update || {}).channels.length
+      ? state.update.channels
+      : UPDATE_CHANNEL_FALLBACK;
+    const curChannel = String(s.updateChannel || (state.update && state.update.channel) || 'auto');
     return `<div class="settings-card">
-      <div class="settings-card-head"><h3>自动更新</h3><p>检测 GitHub Release 与官网更新接口，测速直连或国内高速镜像后校验 SHA256 并差异更新</p></div>
+      <div class="settings-card-head"><h3>更新与下载线路</h3><p>检测 GitHub Release 与官网更新接口，校验 SHA256 后仅替换变化的文件；更新包使用 2 到 6 个并发连接分段下载</p></div>
       <div class="form-row"><div class="form-label"><span>自动检查更新</span><small>启动后自动检测最新版本（GitHub API 不可用时自动尝试镜像、官网接口与 update.json）</small></div>
         <label class="switch"><input type="checkbox" id="set-autoupdate" ${s.autoUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
-      <div class="form-row"><div class="form-label"><span>自动下载并准备更新</span><small>检测到新版本后自动测速下载、校验解压并对比差异；准备完成后由你确认重启更新，避免播放中强制退出</small></div>
+      <div class="form-row"><div class="form-label"><span>自动下载并准备更新</span><small>检测到新版本后自动下载、校验解压并对比差异；准备完成后由你确认重启更新，避免播放中强制退出</small></div>
         <label class="switch"><input type="checkbox" id="set-autodownload" ${s.autoDownloadUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+      <div class="form-row"><div class="form-label"><span>下载线路</span><small>自动测速会同时测试官网通道、GitHub 直连与全部国内镜像；也可以手动固定某一条，手动线路失败时会明确报错，不会偷偷切换</small></div>
+        <select class="form-select" id="set-update-channel">
+          ${channels.map((c) => `<option value="${esc(c.id)}" ${curChannel === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+        </select></div>
+      ${curChannel !== 'auto' ? `<div class="settings-info-card"><strong>当前为手动线路</strong><p>${esc(((channels.find((c) => c.id === curChannel) || {}).desc) || '下载时将固定使用所选线路。')}；保存后立即生效，下次下载更新包时应用。</p></div>` : ''}
     </div>
     <div class="settings-card settings-update-card">${updateBlockHtml()}</div>
     <div class="settings-card">
@@ -5727,17 +5764,23 @@
     </div>`;
   }
 
+  const FEEDBACK_TYPE_LABEL: Record<string, string> = { bug: '问题反馈', suggestion: '功能建议', other: '其他' };
+  const FEEDBACK_STATUS_LABEL: Record<string, string> = { open: '待处理', processing: '处理中', resolved: '已解决' };
+
+  function feedbackRowsHtml(st: any) {
+    const fbList = Array.isArray(st && st.feedbacks) ? st.feedbacks : [];
+    const rows = fbList.map((f: any) => `<div class="fb-history-item" role="button" tabindex="0" data-action="feedback-open" data-id="${esc(String(f.id))}" aria-label="查看反馈详情：${esc(f.title || '反馈 #' + f.id)}">
+        <div class="fb-history-head"><span class="pill ${esc(f.status || 'open')}">${FEEDBACK_STATUS_LABEL[f.status] || '待处理'}</span><strong>${esc(f.title || '反馈 #' + f.id)}</strong><small>${esc((f.created_at || '').replace('T', ' ').slice(0, 16))}</small></div>
+        <div class="fb-history-body">${esc(f.content || '')}</div>
+        ${f.reply ? `<div class="fb-history-reply"><span>反馈回复</span><p>${esc(f.reply)}</p></div>` : ''}
+        <div class="fb-history-more">点击查看完整反馈与回复详情</div>
+      </div>`).join('');
+    return `${st && st.error ? `<div class="settings-error">${esc(st.error)}</div>` : ''}${rows || '<div class="settings-empty">还没有提交过反馈。遇到问题或有新想法，欢迎随时告诉我们。</div>'}`;
+  }
+
   function settingsFeedbackHtml() {
     const st = state.site || {};
     const unread = Number(st.unread) || 0;
-    const fbList = Array.isArray(st.feedbacks) ? st.feedbacks : [];
-    const typeLabel = { bug: '问题反馈', suggestion: '功能建议', other: '其他' };
-    const statusLabel = { open: '待处理', processing: '处理中', resolved: '已解决' };
-    const rows = fbList.map((f) => `<div class="fb-history-item">
-        <div class="fb-history-head"><span class="pill ${esc(f.status || 'open')}">${statusLabel[f.status] || '待处理'}</span><strong>${esc(f.title || '反馈 #' + f.id)}</strong><small>${esc((f.created_at || '').replace('T', ' ').slice(0, 16))}</small></div>
-        <div class="fb-history-body">${esc(f.content || '')}</div>
-        ${f.reply ? `<div class="fb-history-reply"><span>官方回复</span><p>${esc(f.reply)}</p></div>` : ''}
-      </div>`).join('');
     return `<div class="settings-card">
       <div class="settings-card-head"><h3>问题反馈与建议</h3><p>一键反馈使用中遇到的问题或功能建议，客户端会自动附带设备与版本信息，回复会通过通知铃铛送达</p></div>
       <div class="fb-form-grid">
@@ -5749,9 +5792,8 @@
       <div class="fb-form-foot"><div class="fb-device-line">设备 ID：<code>${esc(st.deviceId || '正在注册…')}</code> · 客户端 v${esc(state.appInfo.version || '')}</div><button class="btn primary" data-action="feedback-submit">${ICON('check')}<span>提交反馈</span></button></div>
     </div>
     <div class="settings-card">
-      <div class="settings-card-head settings-card-head-row"><div><h3>我的反馈记录</h3><p>查看处理状态与官方回复</p></div><div class="settings-inline-actions"><button class="btn ghost small" data-action="site-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="open-notifications">${ICON('comment')}<span>通知中心${unread ? ` (${unread})` : ''}</span></button></div></div>
-      ${st.error ? `<div class="settings-error">${esc(st.error)}</div>` : ''}
-      ${rows || '<div class="settings-empty">还没有提交过反馈。遇到问题或有新想法，欢迎随时告诉我们。</div>'}
+      <div class="settings-card-head settings-card-head-row"><div><h3>我的反馈记录</h3><p>查看处理状态与反馈回复，点击任意一条查看完整详情</p></div><div class="settings-inline-actions"><button class="btn ghost small" data-action="site-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="open-notifications">${ICON('comment')}<span>通知中心<span id="fb-notif-count">${unread ? ` (${unread})` : ''}</span></span></button></div></div>
+      <div id="fb-feedback-region">${feedbackRowsHtml(st)}</div>
     </div>`;
   }
 
@@ -5813,6 +5855,13 @@
         if (val) val.textContent = Math.round(Number(range.value) || 92) + '%';
       });
     }
+    const channelSelect = $('#set-update-channel');
+    if (channelSelect) {
+      channelSelect.addEventListener('change', () => {
+        collectSettingsForm();
+        renderSettings();
+      });
+    }
     if (sec === 'update') setTimeout(() => refreshUpdateBlock(), 0);
     els.view.scrollTop = 0;
   }
@@ -5822,29 +5871,51 @@
     return JSON.stringify({ f: x.feedbacks || [], u: x.unread || 0, d: x.deviceId || '', e: x.error || '', v: x.version || '' });
   }
 
-  async function loadSiteFeedback(refresh) {
-    if (!window.hongguo.site) return;
-    const before = siteFeedbackSignature(state.site);
-    let next;
-    try {
-      const data = await window.hongguo.site.feedbackList(refresh !== false);
-      next = { ...state.site, ...(data || {}), error: '' };
-    } catch (e) {
-      next = { ...state.site, error: (e && e.message) || '加载反馈记录失败' };
-    }
-    const prevDevice = (state.site && state.site.deviceId) || '';
-    state.site = next;
-    const changed = siteFeedbackSignature(next) !== before || (next.deviceId || '') !== prevDevice;
-    if (!changed) return;
-    if (state.page !== 'settings' || state.settingsSection !== 'feedback') return;
-    // 用户正在填写反馈时不打断输入；仅同步数据，提交或切换后再重绘
-    const typing = ['#fb-content', '#fb-title', '#fb-contact'].some((sel) => {
+  function siteNotifSignature(st) {
+    const x = st || {};
+    return JSON.stringify({ i: x.items || [], u: x.unread || 0, d: x.deviceId || '' });
+  }
+
+  function feedbackTyping() {
+    return ['#fb-content', '#fb-title'].some((sel) => {
       const el = $(sel);
       return el && (el.matches(':focus') || String(el.value || '').trim().length > 0);
     });
-    if (typing) return;
-    collectSettingsForm();
-    renderSettings();
+  }
+
+  function updateFeedbackRegionDom() {
+    const region = $('#fb-feedback-region');
+    if (region) {
+      region.innerHTML = feedbackRowsHtml(state.site || {});
+      injectIcons(region);
+    }
+    const count = $('#fb-notif-count');
+    if (count) count.textContent = Number(state.site.unread) ? ` (${state.site.unread})` : '';
+  }
+
+  // 统一合并站点状态：只有数据签名真正变化时才更新对应界面，避免推送回包 + IPC 返回导致重复重绘闪烁。
+  function applySiteUpdate(payload, opts: any = {}) {
+    const prev = state.site || {};
+    const next = { ...prev, ...(payload || {}) };
+    const fbChanged = siteFeedbackSignature(next) !== siteFeedbackSignature(prev);
+    const notifChanged = siteNotifSignature(next) !== siteNotifSignature(prev);
+    state.site = next;
+    updateBellUI();
+    if (state.notificationOpen && notifChanged) renderNotificationPanel();
+    if (!opts.skipFeedback && state.page === 'settings' && state.settingsSection === 'feedback' && fbChanged) {
+      if (opts.force || !feedbackTyping()) updateFeedbackRegionDom();
+    }
+    return next;
+  }
+
+  async function loadSiteFeedback(refresh) {
+    if (!window.hongguo.site) return;
+    try {
+      const data = await window.hongguo.site.feedbackList(refresh !== false);
+      applySiteUpdate({ ...(data || {}), error: '' });
+    } catch (e) {
+      applySiteUpdate({ error: (e && e.message) || '加载反馈记录失败' });
+    }
   }
 
   async function submitSiteFeedback() {
@@ -5862,8 +5933,24 @@
       });
       showToast((res && res.message) || '反馈已提交，感谢你的建议', 'success');
       collectSettingsForm();
-      await refreshSiteNotifications(true);
-      await loadSiteFeedback(true);
+      const titleEl = $('#fb-title');
+      const contactEl = $('#fb-contact');
+      if (contentEl) contentEl.value = '';
+      if (titleEl) titleEl.value = '';
+      if (contactEl) contactEl.value = '';
+      try {
+        const data = await window.hongguo.site.feedbackList(true);
+        state.site = { ...state.site, ...(data || {}), error: '' };
+      } catch (_) {}
+      try {
+        const data = await window.hongguo.site.notifications(true);
+        state.site = { ...state.site, ...(data || {}) };
+      } catch (_) {}
+      updateBellUI();
+      if (state.page === 'settings' && state.settingsSection === 'feedback') {
+        state.settingsDraft = { ...state.settings };
+        renderSettings();
+      }
     } catch (e) {
       showToast('反馈提交失败：' + ((e && e.message) || '请检查网络后重试'), 'error');
     }
@@ -5873,9 +5960,7 @@
     if (!window.hongguo.site) return;
     try {
       const data = await window.hongguo.site.notifications(!!silent);
-      state.site = { ...state.site, ...(data || {}) };
-      updateBellUI();
-      if (state.notificationOpen) renderNotificationPanel();
+      applySiteUpdate(data || {});
     } catch (e) {
       if (!silent) showToast('刷新通知失败：' + ((e && e.message) || '网络异常'), 'error');
     }
@@ -5894,31 +5979,146 @@
 
   function openNotificationPanel() {
     const root = $('#modal-root');
+    if (state.notificationOpen && root && root.querySelector('.notif-panel')) {
+      if (window.hongguo.site) refreshSiteNotifications(false);
+      return;
+    }
     state.notificationOpen = true;
     renderNotificationPanel();
     if (window.hongguo.site) refreshSiteNotifications(false);
+  }
+
+  function notifItemHtml(n) {
+    const typeLabel = { system: '系统', update: '更新', activity: '活动', maintenance: '维护', feedback_reply: '反馈回复' };
+    return `<div class="notif-item ${n.read_at ? '' : 'unread'}" role="button" tabindex="0" data-action="notif-open" data-id="${esc(String(n.id))}" aria-label="查看通知详情：${esc(n.title || '通知')}">
+      <div class="notif-item-head"><span class="notif-type ${esc(n.type || 'system')}">${typeLabel[n.type] || '通知'}</span><strong>${esc(n.title)}</strong>${n.read_at ? '' : '<i class="notif-dot"></i>'}</div>
+      <div class="notif-item-body">${esc(n.content)}</div>
+      <div class="notif-item-foot"><span>${esc((n.created_at || '').replace('T', ' ').slice(0, 16))}</span>${n.type === 'feedback_reply' ? '<span class="notif-reply-flag">反馈回复</span>' : ''}</div>
+    </div>`;
   }
 
   function renderNotificationPanel() {
     const root = $('#modal-root');
     if (!root || !state.notificationOpen) return;
     const items = Array.isArray(state.site.items) ? state.site.items : [];
-    const typeLabel = { system: '系统', update: '更新', activity: '活动', maintenance: '维护', feedback_reply: '反馈回复' };
+    const listHtml = items.length ? items.map(notifItemHtml).join('') : '<div class="notif-empty">暂时没有通知</div>';
+    const unread = Number(state.site.unread) || 0;
+    const devText = `设备 ${esc((state.site.deviceId || '').slice(0, 14))}…`;
+    const existing = root.querySelector('.notif-panel');
+    if (existing) {
+      // 已打开时只做局部更新，避免整个抽屉重建触发滑入动画造成闪两次。
+      const list = existing.querySelector('.notif-list');
+      if (list) list.innerHTML = listHtml;
+      const unreadEl = existing.querySelector('[data-notif-unread]');
+      if (unreadEl) unreadEl.textContent = String(unread);
+      const devEl = existing.querySelector('[data-notif-device]');
+      if (devEl) devEl.innerHTML = devText;
+      injectIcons(existing);
+      return;
+    }
     root.innerHTML = `<div class="notif-mask" data-action="notif-close"></div>
       <aside class="notif-panel" role="dialog" aria-label="通知中心">
-        <div class="notif-head"><div><h2>通知中心</h2><p>系统公告、版本更新与反馈回复</p></div><button class="icon-btn" data-action="notif-close" title="关闭">${ICON('close')}</button></div>
-        <div class="notif-toolbar"><span>未读 <b>${Number(state.site.unread) || 0}</b> 条</span><div><button class="btn ghost small" data-action="notif-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="notif-read-all">全部已读</button></div></div>
-        <div class="notif-list">${items.length ? items.map((n) => `<div class="notif-item ${n.read_at ? '' : 'unread'}" data-action="notif-read" data-id="${n.id}">
-          <div class="notif-item-head"><span class="notif-type ${esc(n.type || 'system')}">${typeLabel[n.type] || '通知'}</span><strong>${esc(n.title)}</strong>${n.read_at ? '' : '<i class="notif-dot"></i>'}</div>
-          <div class="notif-item-body">${esc(n.content)}</div>
-          <div class="notif-item-foot"><span>${esc((n.created_at || '').replace('T', ' ').slice(0, 16))}</span>${n.type === 'feedback_reply' ? '<span class="notif-reply-flag">反馈回复</span>' : ''}</div>
-        </div>`).join('') : '<div class="notif-empty">暂时没有通知</div>'}</div>
-        <div class="notif-foot"><span>设备 ${esc((state.site.deviceId || '').slice(0, 14))}…</span><button class="btn ghost small" data-action="notif-open-feedback">提交反馈</button></div>
+        <div class="notif-head"><div><h2>通知中心</h2><p>系统公告、版本更新与反馈回复，点击任意一条查看详情</p></div><button class="icon-btn" data-action="notif-close" title="关闭">${ICON('close')}</button></div>
+        <div class="notif-toolbar"><span>未读 <b data-notif-unread>${unread}</b> 条</span><div><button class="btn ghost small" data-action="notif-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="notif-read-all">全部已读</button></div></div>
+        <div class="notif-list">${listHtml}</div>
+        <div class="notif-foot"><span data-notif-device>${devText}</span><button class="btn ghost small" data-action="notif-open-feedback">提交反馈</button></div>
       </aside>`;
     injectIcons(root);
   }
 
+  function closeSiteDetail() {
+    state.siteDetail = null;
+    const root = $('#site-detail-root');
+    if (root) root.innerHTML = '';
+  }
+
+  function siteDetailTypeLabel(type) {
+    return { system: '系统', update: '更新', activity: '活动', maintenance: '维护', feedback_reply: '反馈回复' }[type] || '通知';
+  }
+
+  function openSiteDetail(kind, data) {
+    if (!data) return;
+    state.siteDetail = { kind, data: { ...data } };
+    renderSiteDetail();
+    // 若通知关联了反馈但本地还没拉过反馈列表，打开详情时补拉一次，用于展示完整原反馈与回复。
+    if (kind === 'notification' && data.feedback_id) {
+      const known = (state.site.feedbacks || []).some((f) => Number(f.id) === Number(data.feedback_id));
+      if (!known && window.hongguo.site) {
+        window.hongguo.site.feedbackList(true).then((res) => {
+          const list = Array.isArray(res && res.feedbacks) ? res.feedbacks : [];
+          applySiteUpdate({ ...(res || {}), feedbacks: list, error: '' });
+          if (state.siteDetail && state.siteDetail.kind === 'notification' && Number(state.siteDetail.data.id) === Number(data.id)) {
+            renderSiteDetail(true);
+          }
+        }).catch(() => {});
+      }
+    }
+  }
+
+  function renderSiteDetail(noAnim = false) {
+    const root = $('#site-detail-root');
+    if (!root) return;
+    const detail = state.siteDetail;
+    if (!detail) { root.innerHTML = ''; return; }
+    let html = '';
+    if (detail.kind === 'notification') {
+      const n = detail.data || {};
+      const fb = (state.site.feedbacks || []).find((f) => Number(f.id) === Number(n.feedback_id));
+      const typeLabel = siteDetailTypeLabel(n.type);
+      const isReply = n.type === 'feedback_reply';
+      const sections = [];
+      if (isReply && fb && fb.reply) {
+        sections.push(`<div class="site-detail-section reply"><h3>反馈回复</h3><p>${esc(fb.reply)}</p></div>`);
+        sections.push(`<div class="site-detail-section"><h3>原反馈内容</h3><p>${esc(fb.content || '')}</p></div>`);
+      } else {
+        sections.push(`<div class="site-detail-section"><h3>通知内容</h3><p>${esc(n.content || '（无内容）')}</p></div>`);
+        if (isReply && fb) sections.push(`<div class="site-detail-section"><h3>原反馈内容</h3><p>${esc(fb.content || '')}</p></div>`);
+      }
+      html = `<div class="site-detail-mask" data-action="site-detail-close"></div>
+        <div class="site-detail-modal${noAnim ? ' no-anim' : ''}" role="dialog" aria-modal="true" aria-label="通知详情">
+          <div class="site-detail-head">
+            <div class="site-detail-title-wrap">
+              <div class="site-detail-badges"><span class="notif-type ${esc(n.type || 'system')}">${typeLabel}</span></div>
+              <h2>${esc(n.title || '通知')}</h2>
+            </div>
+            <button class="icon-btn" data-action="site-detail-close" title="关闭">${ICON('close')}</button>
+          </div>
+          <div class="site-detail-body">
+            <div class="site-detail-meta"><span>通知编号 #${esc(String(n.id || ''))}</span><span>时间 ${esc((n.created_at || '').replace('T', ' ').slice(0, 16))}</span>${n.feedback_id ? `<span>关联反馈 #${esc(String(n.feedback_id))}</span>` : ''}</div>
+            ${sections.join('')}
+          </div>
+          <div class="site-detail-foot">
+            ${fb ? `<button class="btn ghost" data-detail-action="feedback" data-id="${esc(String(fb.id))}">查看反馈详情</button>` : ''}
+            <button class="btn primary" data-action="site-detail-close">关闭</button>
+          </div>
+        </div>`;
+    } else if (detail.kind === 'feedback') {
+      const f = detail.data || {};
+      const typeLabel = FEEDBACK_TYPE_LABEL[f.type] || '反馈';
+      const statusLabel = FEEDBACK_STATUS_LABEL[f.status] || '待处理';
+      html = `<div class="site-detail-mask" data-action="site-detail-close"></div>
+        <div class="site-detail-modal${noAnim ? ' no-anim' : ''}" role="dialog" aria-modal="true" aria-label="反馈详情">
+          <div class="site-detail-head">
+            <div class="site-detail-title-wrap">
+              <div class="site-detail-badges"><span class="notif-type">${esc(typeLabel)}</span><span class="pill ${esc(f.status || 'open')}">${esc(statusLabel)}</span></div>
+              <h2>${esc(f.title || '反馈 #' + (f.id || ''))}</h2>
+            </div>
+            <button class="icon-btn" data-action="site-detail-close" title="关闭">${ICON('close')}</button>
+          </div>
+          <div class="site-detail-body">
+            <div class="site-detail-meta"><span>工单 #${esc(String(f.id || ''))}</span><span>提交时间 ${esc((f.created_at || '').replace('T', ' ').slice(0, 16))}</span>${f.contact ? `<span>联系方式 ${esc(f.contact)}</span>` : ''}</div>
+            <div class="site-detail-section"><h3>反馈内容</h3><p>${esc(f.content || '（无内容）')}</p></div>
+            ${f.reply ? `<div class="site-detail-section reply"><h3>反馈回复${f.replied_at ? ' · ' + esc((f.replied_at || '').replace('T', ' ').slice(0, 16)) : ''}</h3><p>${esc(f.reply)}</p></div>` : '<div class="site-detail-section"><h3>反馈回复</h3><p class="placeholder">暂无回复。处理进展与回复会通过通知铃铛送达。</p></div>'}
+          </div>
+          <div class="site-detail-foot"><button class="btn primary" data-action="site-detail-close">关闭</button></div>
+        </div>`;
+    }
+    root.innerHTML = html;
+    injectIcons(root);
+  }
+
   function closeNotificationPanel() {
+    closeSiteDetail();
     state.notificationOpen = false;
     const root = $('#modal-root');
     if (root) root.innerHTML = '';
@@ -5928,19 +6128,32 @@
     if (action === 'notif-close') { closeNotificationPanel(); return true; }
     if (action === 'notif-refresh') { await refreshSiteNotifications(false); return true; }
     if (action === 'notif-read-all') {
-      try { await window.hongguo.site.markRead(0); await refreshSiteNotifications(true); showToast('已全部标记为已读', 'success'); } catch (e) { showToast(e.message, 'error'); }
+      try {
+        const data = await window.hongguo.site.markRead(0);
+        if (data) applySiteUpdate(data); else await refreshSiteNotifications(true);
+        showToast('已全部标记为已读', 'success');
+      } catch (e) { showToast(e.message, 'error'); }
       return true;
     }
-    if (action === 'notif-read') {
+    if (action === 'notif-open') {
       const id = Number(el.dataset.id) || 0;
-      try { await window.hongguo.site.markRead(id); await refreshSiteNotifications(true); } catch (_) {}
+      const n = (state.site.items || []).find((x) => Number(x.id) === id);
+      if (!n) return true;
+      openSiteDetail('notification', n);
+      if (!n.read_at && window.hongguo.site) {
+        try {
+          const data = await window.hongguo.site.markRead(id);
+          if (data) applySiteUpdate(data); else await refreshSiteNotifications(true);
+        } catch (_) {}
+      }
       return true;
     }
-    if (action === 'notif-open-feedback') { closeNotificationPanel(); openSettings('feedback'); return true; }
+    if (action === 'notif-open-feedback') { closeSiteDetail(); closeNotificationPanel(); openSettings('feedback'); return true; }
     return false;
   }
 
   function closeModal() {
+    closeSiteDetail();
     if (state.loginModal) {
       stopLoginTimers();
       state.loginModal = null;
@@ -6278,6 +6491,12 @@
       if (action === 'settings-back') { navigateRoot('home'); return; }
       if (action === 'feedback-submit') { await submitSiteFeedback(); return; }
       if (action === 'site-refresh') { state.site.error = ''; await loadSiteFeedback(true); return; }
+      if (action === 'feedback-open') {
+        const id = Number(el.dataset.id) || 0;
+        const fb = (state.site.feedbacks || []).find((x) => Number(x.id) === id);
+        if (fb) openSiteDetail('feedback', fb);
+        return;
+      }
       if (action === 'open-notifications') { openNotificationPanel(); return; }
       if (await handleSettingsUtilityAction(action)) return;
       if (action === 'retry') {
@@ -6592,6 +6811,41 @@
 
     els.view.addEventListener('scroll', scheduleAutoLoadCheck, { passive: true });
 
+    // 通知/反馈详情弹窗（独立于通知抽屉，避免相互重建闪烁）
+    const siteDetailRoot = $('#site-detail-root');
+    if (siteDetailRoot) {
+      siteDetailRoot.addEventListener('click', (e) => {
+        const el = e.target.closest('[data-action], [data-detail-action]');
+        if (!el) return;
+        if (el.dataset.action === 'site-detail-close') {
+          if (el.classList.contains('site-detail-mask') && e.target !== el) return;
+          closeSiteDetail();
+          return;
+        }
+        if (el.dataset.detailAction === 'feedback') {
+          const id = Number(el.dataset.id) || 0;
+          const fb = (state.site.feedbacks || []).find((x) => Number(x.id) === id);
+          if (fb) openSiteDetail('feedback', fb);
+        }
+      });
+    }
+
+    // 键盘：详情弹窗 Esc 关闭；通知/反馈条目支持 Enter/Space 打开详情
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.siteDetail) {
+        e.preventDefault();
+        closeSiteDetail();
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches) {
+        const target = e.target.closest && e.target.closest('.fb-history-item, .notif-item');
+        if (target) {
+          e.preventDefault();
+          target.click();
+        }
+      }
+    }, true);
+
     // 弹窗内事件
     $('#modal-root').addEventListener('click', async (e) => {
       const el = e.target.closest('[data-action]');
@@ -6778,10 +7032,7 @@
     try {
       if (window.hongguo.site) {
         window.hongguo.site.onUpdate((payload) => {
-          state.site = { ...state.site, ...(payload || {}) };
-          updateBellUI();
-          if (state.notificationOpen) renderNotificationPanel();
-          if (state.page === 'settings' && state.settingsSection === 'feedback' && !$('#fb-content')?.matches(':focus')) renderSettings();
+          applySiteUpdate(payload || {});
         });
         window.hongguo.site.info().then((info) => {
           state.site = { ...state.site, ...(info || {}) };

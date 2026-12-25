@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
   closeAction: 'tray',
   autoUpdate: true,
   autoDownloadUpdate: true,
+  updateChannel: 'auto',
 };
 
 function todayKey(d = new Date()) {

@@ -19,6 +19,7 @@ const RAW_UPDATE_URLS = [
   `https://raw.githubusercontent.com/${REPO}/main/update.json`,
 ];
 const SITE_UPDATE_URL = 'https://hg.miyuku.dpdns.org/api.php?action=update';
+const SITE_PACKAGE_URL = 'https://hg.miyuku.dpdns.org/api.php?action=package_latest';
 const MIRROR_PREFIXES = [
   { id: 'direct', label: 'GitHub 直连', prefix: '' },
   { id: 'ghfast', label: 'ghfast 国内加速', prefix: 'https://ghfast.top/' },
@@ -29,6 +30,15 @@ const MIRROR_PREFIXES = [
   { id: 'ghproxy_cfd', label: 'ghproxy.cfd 国内加速', prefix: 'https://ghproxy.cfd/' },
   { id: 'ghproxy_org', label: 'gh-proxy.org 国内加速', prefix: 'https://gh-proxy.org/' },
 ];
+const UPDATE_CHANNELS = [
+  { id: 'auto', label: '自动测速（推荐）', desc: '同时测速官网通道、GitHub 直连与全部国内镜像，自动选择最快的一条' },
+  { id: 'site', label: '官网更新通道（不跳 GitHub）', desc: '从 hg.miyuku.dpdns.org 服务器代理下载更新包' },
+  ...MIRROR_PREFIXES.map((m) => ({
+    id: m.id,
+    label: m.id === 'direct' ? 'GitHub 直连' : m.label.replace(' 国内加速', ' 国内镜像'),
+    desc: m.id === 'direct' ? '直接连接 GitHub Release 下载' : `通过 ${m.label} 下载，固定使用该线路，失败时不会自动切换`,
+  })),
+];
 
 let opts = {
   dataDir: '',
@@ -38,6 +48,7 @@ let opts = {
   installDir: '',
   exeName: 'HongGuoDesktop.exe',
   platform: process.platform,
+  updateChannel: 'auto',
 };
 let state = {
   phase: 'idle',
@@ -49,6 +60,7 @@ let state = {
   total: 0,
   speed: 0,
   mirror: '',
+  channel: 'auto',
   plan: null,
   error: '',
   checkedAt: 0,
@@ -309,34 +321,58 @@ async function probeMirror(url, mirror, timeoutMs = 4200) {
   }
 }
 
+function normalizeChannel(value) {
+  const id = String(value || 'auto').trim();
+  if (id === 'auto' || id === 'site') return id;
+  return MIRROR_PREFIXES.some((m) => m.id === id) ? id : 'auto';
+}
+
+function channelLabel(value) {
+  const id = normalizeChannel(value);
+  const found = UPDATE_CHANNELS.find((c) => c.id === id);
+  return found ? found.label : UPDATE_CHANNELS[0].label;
+}
+
+function siteMirror() {
+  return { id: 'site', label: '官网更新通道', prefix: '' };
+}
+
+function originUrlOf(release) {
+  if (release && /^https?:\/\//i.test(String(release.githubAssetUrl || ''))) return String(release.githubAssetUrl).trim();
+  const u = String((release && release.asset && release.asset.url) || '');
+  if (/^https?:\/\//i.test(u) && !u.includes('/api.php?action=package_latest')) return u;
+  return '';
+}
+
 async function probeMirrors(release, log) {
-  if (release.selfHosted) {
-    const siteMirror = { id: 'site', label: '官网服务器更新通道', prefix: '' };
-    const origin = release.githubAssetUrl || '';
-    const tasks = [probeMirror(release.asset.url, siteMirror, 4200)];
-    // 同时测速 GitHub 直连与国内加速镜像，官网通道不可用或较慢时自动切换
-    if (origin) {
-      for (const m of MIRROR_PREFIXES) tasks.push(probeMirror(origin, m, 3800));
-    }
-    const all = await Promise.all(tasks);
-    const siteProbe = all[0];
-    if (siteProbe.speed <= 0) log('[update] site mirror probe failed: ' + (siteProbe.error || ''));
-    const ok = all.filter((x) => x.speed > 0).sort((a, b) => b.speed - a.speed);
-    if (ok.length) return ok;
-    throw new Error('官网更新接口、GitHub 直连与国内镜像均暂时无法连接');
+  const origin = originUrlOf(release);
+  const candidates = [{ mirror: siteMirror(), url: SITE_PACKAGE_URL }];
+  if (origin) {
+    for (const m of MIRROR_PREFIXES) candidates.push({ mirror: m, url: withPrefix(m.prefix, origin) });
   }
-  const list = await Promise.all(MIRROR_PREFIXES.map((m) => probeMirror(release.asset.url, m, 4200)));
-  const ok = list.filter((x) => x.speed > 0).sort((a, b) => b.speed - a.speed);
-  for (const x of list) {
+  const all = await Promise.all(
+    candidates.map((c) => probeMirror(c.url, c.mirror, c.mirror.id === 'site' ? 4200 : 3800))
+  );
+  for (const x of all) {
     log(`[update] probe ${x.mirror.id}: ${x.speed > 0 ? `${x.ms}ms ${(x.speed * 1000 / 1024).toFixed(0)}KB/s` : 'fail ' + x.error}`);
   }
-  if (!ok.length) throw new Error('直连与所有国内镜像都无法连接更新包');
-  // 直连速度达到最快的 70% 时优先直连，否则使用最快的国内镜像
+  const ok = all.filter((x) => x.speed > 0).sort((a, b) => b.speed - a.speed);
+  if (!ok.length) throw new Error('官网更新通道、GitHub 直连与国内镜像均暂时无法连接');
+  // 直连速度达到最快的 70% 时优先直连，否则使用最快的线路（可能是官网通道或国内镜像）
   const direct = ok.find((x) => x.mirror.id === 'direct');
   if (direct && direct.speed >= ok[0].speed * 0.7) {
     return [direct, ...ok.filter((x) => x !== direct)];
   }
   return ok;
+}
+
+function buildManualCandidates(release, channel) {
+  if (channel === 'site') return [{ mirror: siteMirror(), url: SITE_PACKAGE_URL }];
+  const origin = originUrlOf(release);
+  if (!origin) throw new Error('当前版本信息里没有 GitHub 下载地址，无法使用所选线路，请切换为官网更新通道或自动测速');
+  const m = MIRROR_PREFIXES.find((x) => x.id === channel);
+  if (!m) return [{ mirror: siteMirror(), url: SITE_PACKAGE_URL }];
+  return [{ mirror: m, url: withPrefix(m.prefix, origin) }];
 }
 
 function sha256File(file) {
@@ -349,54 +385,255 @@ function sha256File(file) {
   });
 }
 
+function cleanupPartFiles(dest) {
+  try { fs.rmSync(dest + '.part', { force: true }); } catch (_) {}
+  try {
+    for (const name of fs.readdirSync(path.dirname(dest))) {
+      if (name.startsWith(path.basename(dest) + '.range')) {
+        try { fs.rmSync(path.join(path.dirname(dest), name), { force: true }); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+async function probeRangeSupport(url) {
+  try {
+    const res = await httpRequest(url, {
+      headers: { Range: 'bytes=0-1023' },
+      timeoutMs: 10000,
+      totalTimeoutMs: 12000,
+      maxBytes: 1024,
+    });
+    return res.status === 206;
+  } catch (_) {
+    return false;
+  }
+}
+
+function downloadRange(url, start, end, partPath, onBytes, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch (_) { reject(new Error('分段下载地址无效')); return; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') { reject(new Error('不支持的下载协议')); return; }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.request(
+      u,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'HongGuoDesktop-Updater/1.1',
+          Range: `bytes=${start}-${end}`,
+        },
+        timeout: 45000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const loc = res.headers.location;
+        if (redirectsLeft > 0 && status >= 300 && status < 400 && loc) {
+          res.resume();
+          downloadRange(new URL(loc, u).toString(), start, end, partPath, onBytes, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+        if (status !== 206) {
+          res.resume();
+          reject(Object.assign(new Error(status === 200 ? '线路不支持分段下载（HTTP 200）' : `分段请求返回 HTTP ${status}`), { code: 'NO_RANGE', status }));
+          return;
+        }
+        let ws = null;
+        let settled = false;
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          try { if (ws) ws.destroy(); } catch (_) {}
+          try { res.destroy(); } catch (_) {}
+          reject(err);
+        };
+        try { ws = fs.createWriteStream(partPath); } catch (e) { fail(e); return; }
+        ws.on('error', fail);
+        res.on('data', (chunk) => {
+          if (settled) return;
+          if (onBytes) onBytes(chunk.length);
+          const ok = ws.write(chunk);
+          if (!ok) {
+            res.pause();
+            ws.once('drain', () => res.resume());
+          }
+        });
+        res.on('aborted', () => fail(new Error('分段连接被中断')));
+        res.on('error', fail);
+        res.on('end', () => {
+          if (settled) return;
+          if (!res.complete) { fail(new Error('分段数据不完整')); return; }
+          ws.end(() => {
+            if (settled) return;
+            settled = true;
+            resolve(true);
+          });
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(Object.assign(new Error('分段下载超时'), { code: 'ETIMEDOUT' })));
+    req.on('error', (e) => {
+      if (e && e.code === 'ERR_STREAM_DESTROYED') return;
+      reject(e);
+    });
+    req.end();
+  });
+}
+
+async function concatParts(parts, dest) {
+  const out = fs.createWriteStream(dest);
+  let outErr = null;
+  out.on('error', (e) => { outErr = e; });
+  for (const p of parts) {
+    await new Promise((resolve, reject) => {
+      const rs = fs.createReadStream(p.file);
+      rs.on('error', reject);
+      rs.on('end', resolve);
+      rs.pipe(out, { end: false });
+    });
+  }
+  await new Promise((resolve, reject) => out.end(() => (outErr ? reject(outErr) : resolve())));
+}
+
+async function downloadParallel(url, dest, total, log, onProgress) {
+  const threads = total >= 120 * 1024 * 1024 ? 6 : total >= 24 * 1024 * 1024 ? 4 : 2;
+  const chunkSize = Math.ceil(total / threads);
+  const parts = [];
+  for (let i = 0; i < threads; i++) {
+    const start = i * chunkSize;
+    const end = Math.min(total - 1, (i + 1) * chunkSize - 1);
+    if (start > end) break;
+    parts.push({ index: i, start, end, size: end - start + 1, file: `${dest}.range${i}` });
+  }
+  let received = 0;
+  let lastEmit = 0;
+  const started = Date.now();
+  const emit = (force) => {
+    const now = Date.now();
+    if (!force && now - lastEmit < 160) return;
+    lastEmit = now;
+    const elapsed = Math.max(1, now - started);
+    if (onProgress) {
+      try { onProgress({ received: Math.min(total, received), total, speed: Math.round((received / elapsed) * 1000) }); } catch (_) {}
+    }
+  };
+  try {
+    await Promise.all(parts.map((p) =>
+      downloadRange(url, p.start, p.end, p.file, (len) => { received += len; emit(false); }).then(() => {
+        const got = fs.statSync(p.file).size;
+        if (got !== p.size) throw new Error(`第 ${p.index + 1} 个分段大小不一致（${got}/${p.size}）`);
+      })
+    ));
+    emit(true);
+    await concatParts(parts, dest);
+    const finalSize = fs.statSync(dest).size;
+    if (finalSize !== total) throw new Error(`合并后的更新包大小不一致（${finalSize}/${total}）`);
+    for (const p of parts) { try { fs.rmSync(p.file, { force: true }); } catch (_) {} }
+    emit(true);
+  } catch (e) {
+    for (const p of parts) { try { fs.rmSync(p.file, { force: true }); } catch (_) {} }
+    try { fs.rmSync(dest, { force: true }); } catch (_) {}
+    throw e;
+  }
+}
+
+async function downloadViaUrl(url, dest, totalHint, log, onProgress) {
+  let rangeOk = false;
+  if (totalHint >= 8 * 1024 * 1024) rangeOk = await probeRangeSupport(url);
+  if (rangeOk && totalHint >= 8 * 1024 * 1024) {
+    try {
+      const threads = totalHint >= 120 * 1024 * 1024 ? 6 : totalHint >= 24 * 1024 * 1024 ? 4 : 2;
+      log(`[update] parallel range download enabled: ${threads} connections`);
+      await downloadParallel(url, dest, totalHint, log, onProgress);
+      return 'parallel';
+    } catch (e) {
+      log('[update] parallel download failed, fallback to single connection: ' + ((e && e.message) || e));
+      cleanupPartFiles(dest);
+    }
+  }
+  const started = Date.now();
+  let lastEmit = 0;
+  await httpRequest(url, {
+    timeoutMs: 45000,
+    totalHint: totalHint || 0,
+    outputPath: dest,
+    onProgress: (p) => {
+      const now = Date.now();
+      const total = p.total || totalHint || 0;
+      if (now - lastEmit < 180 && p.received < total) return;
+      lastEmit = now;
+      const elapsed = Math.max(1, now - started);
+      if (onProgress) onProgress({ received: p.received, total, speed: Math.round((p.received / elapsed) * 1000) });
+    },
+  });
+  try {
+    const size = fs.statSync(dest).size;
+    if (onProgress) {
+      const elapsed = Math.max(1, Date.now() - started);
+      onProgress({ received: size, total: size, speed: Math.round((size / elapsed) * 1000) });
+    }
+  } catch (_) {}
+  return 'single';
+}
+
 async function downloadAsset(release, sha256, log, onProgress) {
   if (!sha256 || !/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('缺少有效 SHA256，无法校验更新包');
   const updatesDir = tempRootDir();
   fs.rmSync(updatesDir, { recursive: true, force: true });
   fs.mkdirSync(updatesDir, { recursive: true });
   const zipPath = path.join(updatesDir, release.asset.name);
-  const candidates = await probeMirrors(release, log);
+  const channel = normalizeChannel(opts.updateChannel);
+  const manual = channel !== 'auto';
+  const candidates = manual ? buildManualCandidates(release, channel) : await probeMirrors(release, log);
   let lastErr = null;
   for (const cand of candidates) {
     const url = cand.url || withPrefix(cand.mirror.prefix, release.asset.url);
     const tmp = zipPath + '.part';
     try {
-      log(`[update] downloading via ${cand.mirror.id}: ${url}`);
-      const started = Date.now();
-      setState({ mirror: cand.mirror.label, speed: 0, downloaded: 0, total: release.asset.size || 0, progress: 0 });
-      await httpRequest(url, {
-        timeoutMs: 45000,
-        totalHint: release.asset.size || 0,
-        outputPath: tmp,
-        onProgress: (p) => {
-          const elapsed = Math.max(1, Date.now() - started);
-          const speed = Math.round((p.received / elapsed) * 1000);
-          const total = p.total || release.asset.size || 0;
-          setState({
-            downloaded: p.received,
-            total,
-            speed,
-            progress: total > 0 ? Math.min(99, Math.round((p.received / total) * 100)) : 0,
-          });
-          if (onProgress) onProgress(getStatus());
-        },
+      log(`[update] downloading via ${cand.mirror.id} channel=${channel}${manual ? ' (manual)' : ' (auto)'}: ${url}`);
+      setState({
+        mirror: cand.mirror.label,
+        channel,
+        channelLabel: channelLabel(channel),
+        speed: 0,
+        downloaded: 0,
+        total: release.asset.size || 0,
+        progress: 0,
+        error: '',
+      });
+      cleanupPartFiles(tmp);
+      const mode = await downloadViaUrl(url, tmp, release.asset.size || 0, log, (p) => {
+        const total = p.total || release.asset.size || 0;
+        setState({
+          downloaded: p.received,
+          total,
+          speed: p.speed,
+          progress: total > 0 ? Math.min(99, Math.floor((p.received / total) * 100)) : 0,
+        });
+        if (onProgress) onProgress(getStatus());
       });
       const size = fs.statSync(tmp).size;
       if (release.asset.size && size !== release.asset.size) {
         throw new Error(`大小不一致（${size}/${release.asset.size}）`);
       }
-      setState({ phase: 'verifying', progress: 99 });
+      setState({ phase: 'verifying', progress: 99, downloaded: size, total: release.asset.size || size, speed: 0 });
       const got = await sha256File(tmp);
       if (got.toLowerCase() !== sha256.toLowerCase()) throw new Error('SHA256 校验不通过');
       fs.rmSync(zipPath, { force: true });
       fs.renameSync(tmp, zipPath);
-      log(`[update] download verified via ${cand.mirror.id}, ${size} bytes`);
-      return { zipPath, mirror: cand.mirror.label };
+      log(`[update] download verified via ${cand.mirror.id} (${mode}), ${size} bytes`);
+      return { zipPath, mirror: cand.mirror.label, mode };
     } catch (e) {
       lastErr = e;
       try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+      cleanupPartFiles(tmp);
       log(`[update] download via ${cand.mirror.id} failed: ${(e && e.message) || e}`);
+      if (manual) break;
     }
+  }
+  if (manual) {
+    throw new Error(`所选线路「${channelLabel(channel)}」下载失败：${(lastErr && lastErr.message) || '未知错误'}。请在设置中切换其他线路后重试`);
   }
   throw new Error('下载更新包失败：' + ((lastErr && lastErr.message) || '所有线路均失败'));
 }
@@ -507,6 +744,7 @@ function writeApplyManifest(updatesDir, manifest) {
 /* ---------------- 对外主流程 ---------------- */
 
 function getStatus() {
+  const channel = normalizeChannel(opts.updateChannel);
   return {
     phase: state.phase,
     currentVersion: state.currentVersion,
@@ -517,6 +755,9 @@ function getStatus() {
     total: state.total,
     speed: state.speed,
     mirror: state.mirror,
+    channel,
+    channelLabel: channelLabel(channel),
+    channels: UPDATE_CHANNELS.map((c) => ({ ...c })),
     plan: state.plan,
     error: state.error,
     checkedAt: state.checkedAt,
@@ -533,7 +774,18 @@ function setState(patch) {
 
 function init(config) {
   opts = { ...opts, ...(config || {}) };
+  opts.updateChannel = normalizeChannel(opts.updateChannel);
+  state.channel = opts.updateChannel;
   state.currentVersion = opts.currentVersion || '0.0.0';
+  return getStatus();
+}
+
+function configure(patch) {
+  if (patch && patch.updateChannel !== undefined) {
+    opts.updateChannel = normalizeChannel(patch.updateChannel);
+    state.channel = opts.updateChannel;
+    setState({});
+  }
   return getStatus();
 }
 
@@ -649,6 +901,7 @@ async function apply() {
 
 module.exports = {
   init,
+  configure,
   check,
   download,
   apply,
@@ -656,11 +909,15 @@ module.exports = {
   _test: {
     normalizeVersion,
     compareVersions,
+    normalizeChannel,
     normalizeGithubRelease,
     normalizeUpdateJson,
     probeMirror,
     probeMirrors,
+    buildManualCandidates,
     downloadAsset,
+    downloadViaUrl,
+    probeRangeSupport,
     resolveSha256,
     extractZip,
     planDiff,
@@ -668,6 +925,8 @@ module.exports = {
     writeApplyManifest,
     sha256File,
     MIRROR_PREFIXES,
+    UPDATE_CHANNELS,
+    SITE_PACKAGE_URL,
     withPrefix,
   },
 };

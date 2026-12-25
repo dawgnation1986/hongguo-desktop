@@ -11,7 +11,10 @@
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 > `vendor/drama` 中的播放取流与账号云同步模块来自 `jackotom/hongguo-drama`（GPL-3.0-only），来源与授权说明见 `vendor/drama/NOTICE.md`。
 
-## 功能（v1.10.1）
+## 功能（v1.11.1）
+
+- **v1.11.1 更新**：修复更新进度 900%/提前 100%，新增手动线路选择、10 条线路探测与 Range 分段并发下载；官网更新接口只做 302 跳转不占服务器存储；对齐 7.4.7.32 V5 签名信封与 `video_model/v1` 单集接口，修复播放“上游本次没有返回片源（空响应）”；通知中心与反馈页去掉重复重绘闪烁，通知/反馈/反馈回复点击弹出详情弹窗；官网首页滚动收拢单排海报、24 部真实封面、真实二维码隐藏页与去官方表述。
+
 
 - **v1.10.0 云更新**：
   - 自动检测 GitHub 最新 Release：并发请求 GitHub API、各国内镜像代理的 API 与仓库根目录 `update.json`，谁先返回有效版本信息就用谁，兼容 GitHub API 被墙或限流的情况

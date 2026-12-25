@@ -36,8 +36,9 @@ const VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/play
 const VIDEO_TAB_API = 'https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/';
 const PLAYER_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1';
 const PRELOAD_API = 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1';
+const CURRENT_MODEL_API = 'https://reading.snssdk.com/novel/player/video_model/v1/';
 const MODEL_APIS = [
-    'https://api5-normal-sinfonlinea.fqnovel.com/novel/player/video_model/v1/',
+    CURRENT_MODEL_API,
     'https://api5-normal-sinfonlinec.fqnovel.com/novel/player/video_model/v1/',
 ];
 const SEARCH_API = 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v';
@@ -308,7 +309,28 @@ function playbackRequest(payload, identity, videoId = '', routeId = 'legacy') {
     return signedRoute(base, values, body, route, { userAgent: buildProfileUserAgent(identity, '74332') });
 }
 
+function playbackCurrentModelRequest(identity, videoId, routeId = 'model_0') {
+    // 2026-12-24 对齐 7.4.7.32：单集扁平对象 + reading.snssdk.com + 新 V5 签名信封。
+    const route = sourcePolicy.route(routeId) || {};
+    const payload = JSON.stringify(applyBodyOverrides({
+        video_id: String(videoId), video_id_type: 0, device_level: 4,
+        need_all_video_definition: true, need_mp4_align: false, use_os_player: false,
+        video_platform: 1024, source: 4, from_video_id: '',
+    }, route.body));
+    const body = gzipSync(Buffer.from(payload));
+    const fp = identityProfileParams(identity);
+    return signedRoute(CURRENT_MODEL_API, {
+        aid: '8662', app_name: 'novelread', version_code: '74732', version_name: '7.4.7.32',
+        update_version_code: '74732', manifest_version_code: '74732', os: 'android', ssmix: 'a',
+        channel: 'update_64', device_platform: 'android', device_type: fp.device_type,
+        device_brand: fp.device_brand, os_version: fp.os_version, os_api: fp.os_api,
+        ac: 'wifi', language: 'zh', host_abi: 'arm64-v8a',
+        iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
+    }, body, { ...route, headers: { 'user-agent': 'okhttp/4.12.0', ...(route.headers || {}) } });
+}
+
 function playbackModelRequest(identity, videoId, base, contentType = '1004', routeId = 'model_0') {
+    if (base === CURRENT_MODEL_API) return playbackCurrentModelRequest(identity, videoId, routeId);
     const route = sourcePolicy.route(routeId) || {};
     const payload = JSON.stringify(applyBodyOverrides({
         biz_param: { detail_page_version: 0, device_level: 3, disable_digg_stat: false, from_video_id: '',
@@ -336,12 +358,12 @@ function preloadRequest(identity, videoId, contentType = '1004', routeId = 'prel
     const body = gzipSync(Buffer.from(payload));
     const fp = identityProfileParams(identity);
     return signedRoute(PRELOAD_API, {
-            aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
-            update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
+            aid: '8662', app_name: 'novelread', version_code: '74732', version_name: '7.4.7.32',
+            update_version_code: '74732', manifest_version_code: '74732', os: 'android', ssmix: 'a',
             channel: 'update_64', device_platform: 'android', device_type: fp.device_type,
             device_brand: fp.device_brand, os_version: fp.os_version, os_api: fp.os_api, ac: 'wifi', language: 'zh',
             host_abi: 'arm64-v8a', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
-        }, body, { ...route, headers: { 'User-Agent': buildProfileUserAgent(identity, '74532'), ...(route.headers || {}) } }, { field21: 312 });
+        }, body, { ...route, headers: { 'User-Agent': buildProfileUserAgent(identity, '74732'), ...(route.headers || {}) } }, { field21: 369 });
 }
 
 function videoTabRequest(identity, videoId, routeId = 'video_tab', defaultAuth = 'player', host = '') {
@@ -895,14 +917,14 @@ async function fetchAppPlayUrlFresh(vid, options) {
             preferredPlaybackPolicyRevision = policyRevision;
         }
         let candidates = sourcePolicy.applyRoutes([
+            ...MODEL_APIS.map((base, index) => ({
+                id: `model_${index}`, order: index === 0 ? 1 : 50 + index * 10, auth: 'v5',
+                create: () => playbackModelRequest(identity, vid, base, contentType, `model_${index}`),
+            })),
             { id: 'video_tab', order: 5, auth: 'player', create: () => videoTabRequest(identity, vid, 'video_tab', 'player') },
             { id: 'preload_current', order: 10, auth: 'v5', create: () => preloadRequest(identity, vid, contentType, 'preload_current') },
             { id: 'player_b', order: 30, auth: 'v5', create: () => playbackRequest(payload, identity, vid, 'player_b') },
             { id: 'player_a', order: 40, auth: 'v5', create: () => playbackRequest(payload, identity, vid, 'player_a') },
-            ...MODEL_APIS.map((base, index) => ({
-                id: `model_${index}`, order: 50 + index * 10, auth: 'v5',
-                create: () => playbackModelRequest(identity, vid, base, contentType, `model_${index}`),
-            })),
             { id: 'legacy', order: 70, auth: 'player', create: () => {
                 const legacy = playbackRequest(payload, identity, '', 'legacy');
                 legacy.headers.Connection = 'close';
@@ -953,12 +975,16 @@ async function fetchAppPlayUrlFresh(vid, options) {
                 });
                 throw lastError;
             }
-            const entries = response.data?.[contentType] ?? response.data?.video_model_data ?? response.data;
+            const data = response.data || {};
+            const entries = data?.[contentType] ?? data?.video_model_data ?? data;
             const entry = entries?.[vid];
-            const candidate = typeof entry?.video_model === 'string' ? jsonBody(entry.video_model) : entry?.video_model;
+            // 7.4.7.32 的 video_model/v1 直接返回 data.video_model（单集），
+            // 旧形态仍是 data.video_model_data[vid].video_model 或 data[contentType][vid]。
+            const rawCandidate = data?.video_model ?? data?.video_model_data?.[vid]?.video_model ?? entry?.video_model;
+            const candidate = typeof rawCandidate === 'string' ? jsonBody(rawCandidate) : rawCandidate;
             if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
                 throw Object.assign(new Error('App 接口未返回所选分集，已停止取址'), {
-                    code: entry?.video_model ? 'INVALID_RESPONSE' : 'MISSING_MODEL',
+                    code: rawCandidate ? 'INVALID_RESPONSE' : 'MISSING_MODEL',
                 });
             }
             model = candidate;
@@ -1393,12 +1419,12 @@ function buildRaceRequest(kind, identity, vid, contentType = '1004', host = '', 
         const body = gzipSync(Buffer.from(payload));
         const fp = identityProfileParams(identity);
         return signedRoute(base, {
-            aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
-            update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
+            aid: '8662', app_name: 'novelread', version_code: '74732', version_name: '7.4.7.32',
+            update_version_code: '74732', manifest_version_code: '74732', os: 'android', ssmix: 'a',
             channel: 'update_64', device_platform: 'android', device_type: fp.device_type,
             device_brand: fp.device_brand, os_version: fp.os_version, os_api: fp.os_api, ac: 'wifi', language: 'zh',
             host_abi: 'arm64-v8a', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
-        }, body, { auth: 'v5', headers: { 'user-agent': buildProfileUserAgent(identity, '74532') } }, { field21: 312 });
+        }, body, { auth: 'v5', headers: { 'user-agent': buildProfileUserAgent(identity, '74732') } }, { field21: 369 });
     }
     if (kind === 'video_tab') {
         const base = withHost(VIDEO_TAB_API);

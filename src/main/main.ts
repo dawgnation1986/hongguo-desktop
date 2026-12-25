@@ -904,6 +904,7 @@ function registerIpc() {
   handle('settings:set', (patch) => {
     const saved = store.setSettings(patch);
     if (patch && patch.closeAction === 'exit') destroyTray();
+    if (patch && patch.updateChannel !== undefined) updater.configure({ updateChannel: saved.updateChannel });
     return saved;
   });
 
@@ -990,6 +991,7 @@ app.whenReady().then(async () => {
       installDir: packagedInstallDir,
       exeName: app.isPackaged ? path.basename(app.getPath('exe')) : 'HongGuoDesktop.exe',
       platform: process.platform,
+      updateChannel: (store.getSettings() || {}).updateChannel || 'auto',
     });
     streamServer = new StreamServer({ workerPath, log });
     await streamServer.start();
