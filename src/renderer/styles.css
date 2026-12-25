@@ -8444,3 +8444,152 @@ body[data-theme="card"] .me-recent-bar {
 :is(body[data-theme="warm"], body[data-theme="card"]) .dl-msg.err {
   color: #b52a34;
 }
+
+/* ========================================================================
+   v1.11.4 播放页信息去胶囊化 + 标签改为 chip 标签组
+   ======================================================================== */
+
+/* 普通播放器左上角剧集信息：不再使用毛玻璃胶囊卡片 */
+.player-drama-dock {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.player-drama-dock:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.player-drama-dock .pdd-cover {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+
+.player-drama-dock .pdd-title {
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.6);
+}
+
+.player-drama-dock:hover .pdd-title {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.pdd-arrow,
+.short-drama-arrow {
+  display: none;
+}
+
+.pdd-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.35;
+}
+
+.player-drama-dock .chip,
+.short-meta .chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pdd-total,
+.short-total {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  margin-left: 2px;
+  white-space: nowrap;
+}
+
+.player-drama-dock .pdd-intro {
+  color: rgba(255, 255, 255, 0.74);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+
+.player-drama-dock .pdd-episode {
+  color: rgba(255, 255, 255, 0.66);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+
+/* 沉浸刷剧底部剧集信息：去掉毛玻璃胶囊外框，直接叠加在底部渐变上 */
+.short-drama-dock {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.short-drama-dock .short-drama-cover {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+
+.short-drama-dock .short-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.35;
+}
+
+.short-drama-dock .short-intro {
+  color: rgba(255, 255, 255, 0.76);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+
+/* 创作者入口不再使用胶囊按钮外观 */
+.short-creator,
+.short-info-foot .short-creator {
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  gap: 8px;
+}
+
+.short-creator:hover,
+.short-info-foot .short-creator:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.short-creator:hover .short-creator-name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.short-info-foot .short-avatar {
+  width: 32px;
+  height: 32px;
+}
+
+.short-creator-name,
+.short-creator-role {
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
+}

@@ -1,14 +1,14 @@
 {
-  "version": "1.11.3",
-  "tag": "v1.11.3",
-  "notes": "修复自动更新解压 app.asar 报 Invalid package 的问题：更新器与启动修复改用 original-fs 处理更新包，加固重启替换脚本并修复更新失败文案重复。注意：v1.11.1 内置更新器受原问题影响无法自动升级，需手动解压 v1.11.3 覆盖安装目录一次；之后自动更新恢复正常。",
-  "published_at": "2026-12-26T02:55:00Z",
+  "version": "1.11.4",
+  "tag": "v1.11.4",
+  "notes": "播放页信息去掉毛玻璃胶囊外框：普通播放器与沉浸刷剧的剧集信息直接叠加在画面上，标签改为详情页同款 chip 标签组；历史、收藏、点赞点击直接进入沉浸刷剧播放界面（右侧互动栏 + 底部剧集信息），历史记录从上次观看的集数与进度续播。",
+  "published_at": "2026-12-25T19:11:01Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.3-win-x64.zip",
-      "size": 185947771,
-      "sha256": "7290068cf82c84cc47b4867bee39dcd9cc07a4ba066e75e75144f837bf46b162",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.3/HongGuoDesktop-1.11.3-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.4-win-x64.zip",
+      "size": 185946950,
+      "sha256": "dff583b15678e199af832f01648df149801b6e6309abfb882590a0235303edac",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.4/HongGuoDesktop-1.11.4-win-x64.zip"
     }
   }
 }

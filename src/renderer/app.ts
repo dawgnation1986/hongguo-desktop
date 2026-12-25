@@ -932,6 +932,7 @@
         shortsClickTimer: null,
         prewarmTried: new Set(),
         positions: new Map(),
+        resumeTargets: new Map(),
         activeSeriesId: '',
         activeItemId: '',
       };
@@ -972,12 +973,13 @@
     const creatorName = creator ? creator.name : item.name;
     const creatorRole = creator ? creator.role : '短剧';
     const bg = item.cover ? imgUrl(item.cover) : '';
-    const tags = (item.tags || []).slice(0, 3).map((t) => esc(t)).join(' · ');
-    const metaParts = [];
-    if (tags) metaParts.push(tags);
-    if (item.episode_cnt) metaParts.push(`全 ${item.episode_cnt} 集`);
-    else if (item.right_text) metaParts.push(item.right_text);
-    const meta = metaParts.join(' · ');
+    const rawTags = (Array.isArray(item.tags) ? item.tags : [])
+      .map((t) => String(typeof t === 'string' ? t : (t && (t.name || t.tag_name)) || '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    const tagChips = rawTags.map((t) => `<span class="chip">${esc(t)}</span>`).join('');
+    const totalText = item.episode_cnt ? `全 ${item.episode_cnt} 集` : (item.right_text || '');
+    const metaHtml = (tagChips + (totalText ? `<span class="short-total">${esc(totalText)}</span>` : '')) || '红果短剧';
     const isFav = state.favorites.some((f) => String(f.series_id) === String(item.series_id));
     const isLiked = state.likes.some((f) => String(f.series_id) === String(item.series_id));
     const hist = state.history.find((h) => String(h.series_id) === String(item.series_id) && h.progress > 2);
@@ -1003,9 +1005,8 @@
             <div class="short-drama-copy" data-action="short-detail" data-series-id="${esc(item.series_id)}" title="查看剧集主页">
               <div class="short-drama-title-row">
                 <button class="short-title" type="button" data-action="short-detail" data-series-id="${esc(item.series_id)}">${esc(item.name)}</button>
-                <span class="short-drama-arrow" aria-hidden="true">›</span>
               </div>
-              <div class="short-meta">${esc(meta || '红果短剧')}</div>
+              <div class="short-meta">${metaHtml}</div>
               ${item.intro ? `<p class="short-intro">${esc(String(item.intro).slice(0, 92))}</p>` : ''}
             </div>
           </div>
@@ -1326,22 +1327,34 @@
           setShortCardState(card, 'error', '该剧暂无可试看分集');
           return;
         }
-        const ep = episodes[0];
+        const sidKey = String(item.series_id);
+        const resumeOverride = S.resumeTargets ? S.resumeTargets.get(sidKey) : null;
+        let targetIdx = 0;
+        let resumeTime = 0;
+        if (resumeOverride) {
+          if (S.resumeTargets) S.resumeTargets.delete(sidKey);
+          const foundIdx = episodes.findIndex((e) => String((e && e.item_id) || '') === String(resumeOverride.itemId || ''));
+          targetIdx = foundIdx >= 0 ? foundIdx : Math.max(0, Math.min(Number(resumeOverride.index) || 0, episodes.length - 1));
+          resumeTime = Math.max(0, Number(resumeOverride.progress) || 0);
+        }
+        const ep = episodes[targetIdx] || episodes[0];
         if (!ep || !ep.item_id) {
           setShortCardState(card, 'error', '该剧暂无可试看分集');
           return;
         }
         if (token !== S.loadToken || state.page !== 'shorts') return;
-        const sidKey = String(item.series_id);
-        const savedPos = S.positions.get(sidKey);
-        let resumeTime = 0;
-        if (savedPos && String(savedPos.itemId || '') === String(ep.item_id || '') && Number(savedPos.time) > 0.5) {
-          const savedDur = Number(savedPos.duration) || 0;
-          const savedTime = Number(savedPos.time) || 0;
-          resumeTime = savedDur > 0 && savedTime >= savedDur - 0.8 ? 0 : savedTime;
+        if (!resumeOverride) {
+          const savedPos = S.positions.get(sidKey);
+          if (savedPos && String(savedPos.itemId || '') === String(ep.item_id || '') && Number(savedPos.time) > 0.5) {
+            const savedDur = Number(savedPos.duration) || 0;
+            const savedTime = Number(savedPos.time) || 0;
+            resumeTime = savedDur > 0 && savedTime >= savedDur - 0.8 ? 0 : savedTime;
+          }
         }
         S.activeSeriesId = sidKey;
         S.activeItemId = String(ep.item_id || '');
+        const badgeEl = card.querySelector('.short-badge');
+        if (badgeEl) badgeEl.textContent = (targetIdx > 0 || resumeTime > 1) ? `第 ${targetIdx + 1} 集 · 自动续播` : '第 1 集 · 自动试看';
         if (fallbackData && fallbackData.detail && fallbackData.detail.series) {
           if (fallbackData.detail.series.name) {
             const titleEl = card.querySelector('.short-title');
@@ -2017,6 +2030,64 @@
 
   async function openShortFullscreen(seriesId) {
     await openShortPlayback(seriesId, true);
+  }
+
+  // 历史 / 收藏 / 点赞点击后直接进入沉浸式短剧播放控件（右侧互动栏 + 底部剧集信息）
+  async function openSeriesInShorts(seriesId, record = null) {
+    const sid = String(seriesId || '');
+    if (!sid) return false;
+    try {
+      const { detail, episodes } = await getSeriesData(sid);
+      const list = (episodes && episodes.items) || [];
+      if (!list.length) {
+        showToast('该剧暂无分集信息', 'error');
+        return false;
+      }
+      const series = (detail && detail.series) || { series_id: sid };
+      let targetIdx = 0;
+      let startTime = 0;
+      if (record) {
+        const found = list.findIndex((e) => String((e && e.item_id) || '') === String(record.item_id || ''));
+        targetIdx = found >= 0 ? found : Math.max(0, Math.min((Number(record.item_index) || 1) - 1, list.length - 1));
+        startTime = Math.max(0, Number(record.progress) || 0);
+      }
+      const target = list[targetIdx] || list[0];
+      if (!target || !target.item_id) {
+        showRestrictedToast(targetIdx + 1, freeCountFor(series, list), true);
+        return false;
+      }
+      const total = Number(series.episode_cnt) || Number((record && record.episode_cnt) || 0) || 0;
+      const item = {
+        series_id: sid,
+        name: series.name || (record && record.series_name) || '红果短剧',
+        cover: series.cover || (record && record.series_cover) || '',
+        intro: series.intro || '',
+        tags: Array.isArray(series.tags) ? series.tags : [],
+        episode_cnt: total,
+        right_text: series.right_text || (total ? `全${total}集` : ''),
+        entry_id: (state.feedEntries.get(sid) && state.feedEntries.get(sid).entry_id) || '',
+      };
+      const S = shortsEnsureState();
+      S.channel = 'recommend';
+      const cs = shortsChannelState('recommend');
+      cs.items = cs.items.filter((x) => String(x.series_id) !== sid);
+      cs.items.unshift(item);
+      cs.index = 0;
+      S.activeIndex = 0;
+      cs.seen.add(sid);
+      state.feedEntries.set(sid, item);
+      if (record) S.resumeTargets.set(sid, { itemId: String(record.item_id || ''), index: targetIdx, progress: startTime });
+      else S.resumeTargets.delete(sid);
+      if (state.page === 'shorts') {
+        renderShortsTrack(S.channel);
+      } else {
+        navigate('shorts', { seriesId: sid });
+      }
+      return true;
+    } catch (e) {
+      showToast(friendlyPlayError(e), 'error');
+      return false;
+    }
   }
 
   function activeShortSeriesId() {
@@ -3190,14 +3261,14 @@
   async function continueHistoryEntry(seriesId) {
     const entry = state.history.find((h) => String(h.series_id) === String(seriesId));
     if (!entry) return;
-    await playHistoryEntry(seriesId, entry);
+    await openSeriesInShorts(seriesId, entry);
   }
 
   async function continueAccountHistoryEntry(seriesId) {
     const slot = state.accountLib.history;
     const entry = (slot.items || []).find((h) => String(h.series_id) === String(seriesId));
     if (!entry) return;
-    await playHistoryEntry(seriesId, entry);
+    await openSeriesInShorts(seriesId, entry);
   }
 
   function accountHistoryRecord(seriesId) {
@@ -3307,11 +3378,7 @@
         await ensureHistoryForSeries(sid);
       }
       const record = pickLatestResumeRecord(sid);
-      if (!record) {
-        await openCardSeries(sid, 0, 0);
-        return;
-      }
-      await playHistoryEntry(sid, record);
+      await openSeriesInShorts(sid, record || null);
     } finally {
       if (state.resumeBusy === sid) state.resumeBusy = '';
     }
@@ -4936,8 +5003,8 @@
         .map((t) => String(typeof t === 'string' ? t : (t && (t.name || t.tag_name)) || '').trim())
         .filter(Boolean)
         .slice(0, 3);
-      const parts = [...tags, `全 ${totalEps} 集`];
-      metaEl.textContent = parts.join(' · ');
+      const tagChips = tags.map((t) => `<span class="chip">${esc(t)}</span>`).join('');
+      metaEl.innerHTML = `${tagChips}<span class="pdd-total">全 ${totalEps} 集</span>`;
     }
     const introEl = $('#player-drama-intro');
     if (introEl) {
