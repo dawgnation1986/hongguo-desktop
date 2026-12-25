@@ -6,6 +6,9 @@
  * 在客户端自身目录的临时文件夹内下载、校验、解压、替换文件，完成后自动清理并重启。
  */
 const fs = require('fs');
+// Electron 会拦截结尾为 .asar 的路径，更新/修复包内自带的 resources/app.asar 必须用未劫持的 original-fs 读写
+let rawFs;
+try { rawFs = require('original-fs'); } catch (_) { rawFs = fs; }
 const path = require('path');
 const http = require('http');
 const https = require('https');
@@ -67,7 +70,7 @@ function downloadFile(url, dest, { timeoutMs = 45000, redirects = 6, onProgress 
     let u;
     try { u = new URL(url); } catch (e) { reject(new Error('下载地址无效')); return; }
     const lib = u.protocol === 'https:' ? https : http;
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    rawFs.mkdirSync(path.dirname(dest), { recursive: true });
     const req = lib.request(u, { method: 'GET', headers: { 'User-Agent': 'HongGuoDesktop-Recovery/1.0' }, timeout: timeoutMs }, (res) => {
       const status = res.statusCode || 0;
       if (status >= 300 && status < 400 && res.headers.location && redirects > 0) {
@@ -78,7 +81,7 @@ function downloadFile(url, dest, { timeoutMs = 45000, redirects = 6, onProgress 
       if (status < 200 || status >= 300) { res.resume(); reject(new Error(`下载修复包失败：HTTP ${status}`)); return; }
       const total = Number(res.headers['content-length'] || 0) || 0;
       let got = 0;
-      const out = fs.createWriteStream(dest);
+      const out = rawFs.createWriteStream(dest);
       out.on('error', (e) => { try { req.destroy(); } catch (_) {} reject(e); });
       res.on('data', (c) => {
         got += c.length;
@@ -97,7 +100,7 @@ function downloadFile(url, dest, { timeoutMs = 45000, redirects = 6, onProgress 
 function sha256File(file) {
   return new Promise((resolve, reject) => {
     const h = crypto.createHash('sha256');
-    const st = fs.createReadStream(file);
+    const st = rawFs.createReadStream(file);
     st.on('data', (d) => h.update(d));
     st.on('end', () => resolve(h.digest('hex')));
     st.on('error', reject);
@@ -105,8 +108,8 @@ function sha256File(file) {
 }
 
 function extractZip(zipPath, targetDir) {
-  fs.rmSync(targetDir, { recursive: true, force: true });
-  fs.mkdirSync(targetDir, { recursive: true });
+  rawFs.rmSync(targetDir, { recursive: true, force: true });
+  rawFs.mkdirSync(targetDir, { recursive: true });
   const zip = new AdmZip(zipPath);
   const root = path.resolve(targetDir);
   for (const entry of zip.getEntries()) {
@@ -114,8 +117,8 @@ function extractZip(zipPath, targetDir) {
     if (!name || name.endsWith('/')) continue;
     const dest = path.resolve(root, name);
     if (!dest.startsWith(root + path.sep)) throw new Error('修复包包含非法路径: ' + name);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, entry.getData());
+    rawFs.mkdirSync(path.dirname(dest), { recursive: true });
+    rawFs.writeFileSync(dest, entry.getData());
   }
   return targetDir;
 }
@@ -182,8 +185,8 @@ async function repair(options = {}) {
       emitProgress('unsupported', `已获取 v${version || '最新'} 修复包信息（当前平台不执行自动替换）`, 100);
       return { ok: false, error: '自动替换仅支持 Windows 打包版，请使用 Windows 客户端执行修复', version, packageUrl: absoluteUrl };
     }
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-    fs.mkdirSync(tempRoot, { recursive: true });
+    rawFs.rmSync(tempRoot, { recursive: true, force: true });
+    rawFs.mkdirSync(tempRoot, { recursive: true });
     const zipPath = path.join(tempRoot, `HongGuoDesktop-${version || 'repair'}.zip`);
     emitProgress('download', `正在从官网服务器下载 v${version || '最新'} 修复包…`, 8);
     await downloadFile(absoluteUrl, zipPath, {
@@ -193,7 +196,7 @@ async function repair(options = {}) {
         emitProgress('download', `正在下载修复包 ${total > 0 ? Math.round((got / total) * 100) : '?'}%（${(got / 1048576).toFixed(1)} MB）`, pct);
       },
     });
-    const stat = fs.statSync(zipPath);
+    const stat = rawFs.statSync(zipPath);
     if (size > 0 && stat.size !== size) throw new Error(`修复包大小不一致（${stat.size}/${size}）`);
     if (/^[a-f0-9]{64}$/.test(sha256)) {
       emitProgress('verify', '正在校验修复包 SHA256…', 82);
@@ -203,7 +206,7 @@ async function repair(options = {}) {
     emitProgress('extract', '正在程序自身临时目录解压修复包…', 86);
     const stagingDir = path.join(tempRoot, 'staging');
     extractZip(zipPath, stagingDir);
-    fs.rmSync(zipPath, { force: true });
+    rawFs.rmSync(zipPath, { force: true });
     const manifestPath = path.join(tempRoot, 'repair-manifest.json');
     const manifest = {
       version: version || 'latest',
@@ -212,16 +215,16 @@ async function repair(options = {}) {
       exeName: app.isPackaged ? path.basename(app.getPath('exe')) : 'HongGuoDesktop.exe',
       tempRoot: path.join(installDir, '.hg-update-tmp'),
     };
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    rawFs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
     const scriptPath = path.join(tempRoot, 'apply-repair.ps1');
-    fs.writeFileSync(scriptPath, makeRepairScript(), 'utf8');
+    rawFs.writeFileSync(scriptPath, makeRepairScript(), 'utf8');
     emitProgress('apply', '修复包准备完成，正在退出并替换文件，完成后自动重启并清理临时目录…', 96);
     const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath, '-WaitPid', String(process.pid), '-Manifest', manifestPath], { detached: true, stdio: 'ignore', windowsHide: true });
     child.unref();
     emitProgress('restart', '即将重启客户端…', 100);
     return { ok: true, version, restarting: true };
   } catch (e) {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    rawFs.rmSync(tempRoot, { recursive: true, force: true });
     throw e;
   } finally {
     repairing = false;

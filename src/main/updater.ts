@@ -6,6 +6,9 @@
  * 与当前安装目录逐文件对比差异，仅替换变化的文件，并由独立 PowerShell 脚本在退出后应用更新并重启。
  */
 const fs = require('fs');
+// Electron 会拦截结尾为 .asar 的路径，更新/修复包内自带的 resources/app.asar 必须用未劫持的 original-fs 读写
+let rawFs;
+try { rawFs = require('original-fs'); } catch (_) { rawFs = fs; }
 const path = require('path');
 const http = require('http');
 const https = require('https');
@@ -76,7 +79,7 @@ function tempRootDir() {
   return path.join(opts.dataDir || process.cwd(), '.hg-update-tmp');
 }
 function cleanupTempDir() {
-  try { fs.rmSync(tempRootDir(), { recursive: true, force: true }); } catch (_) {}
+  try { rawFs.rmSync(tempRootDir(), { recursive: true, force: true }); } catch (_) {}
 }
 
 /* ---------------- 基础 HTTP（支持重定向 / 超时 / 进度 / 落盘） ---------------- */
@@ -127,8 +130,8 @@ function requestOnce(url, o, redirectsLeft) {
         else resolve({ status, headers: res.headers, body: Buffer.concat(chunks), finalUrl: u.toString() });
       };
       if (o.outputPath) {
-        fs.mkdirSync(path.dirname(o.outputPath), { recursive: true });
-        fileStream = fs.createWriteStream(o.outputPath);
+        rawFs.mkdirSync(path.dirname(o.outputPath), { recursive: true });
+        fileStream = rawFs.createWriteStream(o.outputPath);
         fileStream.on('error', (e) => finish(e));
       }
       const totalHeader = Number(res.headers['content-length'] || 0);
@@ -378,7 +381,7 @@ function buildManualCandidates(release, channel) {
 function sha256File(file) {
   return new Promise((resolve, reject) => {
     const h = crypto.createHash('sha256');
-    const st = fs.createReadStream(file);
+    const st = rawFs.createReadStream(file);
     st.on('data', (d) => h.update(d));
     st.on('end', () => resolve(h.digest('hex')));
     st.on('error', reject);
@@ -386,11 +389,11 @@ function sha256File(file) {
 }
 
 function cleanupPartFiles(dest) {
-  try { fs.rmSync(dest + '.part', { force: true }); } catch (_) {}
+  try { rawFs.rmSync(dest + '.part', { force: true }); } catch (_) {}
   try {
-    for (const name of fs.readdirSync(path.dirname(dest))) {
+    for (const name of rawFs.readdirSync(path.dirname(dest))) {
       if (name.startsWith(path.basename(dest) + '.range')) {
-        try { fs.rmSync(path.join(path.dirname(dest), name), { force: true }); } catch (_) {}
+        try { rawFs.rmSync(path.join(path.dirname(dest), name), { force: true }); } catch (_) {}
       }
     }
   } catch (_) {}
@@ -448,7 +451,7 @@ function downloadRange(url, start, end, partPath, onBytes, redirectsLeft = 5) {
           try { res.destroy(); } catch (_) {}
           reject(err);
         };
-        try { ws = fs.createWriteStream(partPath); } catch (e) { fail(e); return; }
+        try { ws = rawFs.createWriteStream(partPath); } catch (e) { fail(e); return; }
         ws.on('error', fail);
         res.on('data', (chunk) => {
           if (settled) return;
@@ -482,12 +485,12 @@ function downloadRange(url, start, end, partPath, onBytes, redirectsLeft = 5) {
 }
 
 async function concatParts(parts, dest) {
-  const out = fs.createWriteStream(dest);
+  const out = rawFs.createWriteStream(dest);
   let outErr = null;
   out.on('error', (e) => { outErr = e; });
   for (const p of parts) {
     await new Promise((resolve, reject) => {
-      const rs = fs.createReadStream(p.file);
+      const rs = rawFs.createReadStream(p.file);
       rs.on('error', reject);
       rs.on('end', resolve);
       rs.pipe(out, { end: false });
@@ -521,19 +524,19 @@ async function downloadParallel(url, dest, total, log, onProgress) {
   try {
     await Promise.all(parts.map((p) =>
       downloadRange(url, p.start, p.end, p.file, (len) => { received += len; emit(false); }).then(() => {
-        const got = fs.statSync(p.file).size;
+        const got = rawFs.statSync(p.file).size;
         if (got !== p.size) throw new Error(`第 ${p.index + 1} 个分段大小不一致（${got}/${p.size}）`);
       })
     ));
     emit(true);
     await concatParts(parts, dest);
-    const finalSize = fs.statSync(dest).size;
+    const finalSize = rawFs.statSync(dest).size;
     if (finalSize !== total) throw new Error(`合并后的更新包大小不一致（${finalSize}/${total}）`);
-    for (const p of parts) { try { fs.rmSync(p.file, { force: true }); } catch (_) {} }
+    for (const p of parts) { try { rawFs.rmSync(p.file, { force: true }); } catch (_) {} }
     emit(true);
   } catch (e) {
-    for (const p of parts) { try { fs.rmSync(p.file, { force: true }); } catch (_) {} }
-    try { fs.rmSync(dest, { force: true }); } catch (_) {}
+    for (const p of parts) { try { rawFs.rmSync(p.file, { force: true }); } catch (_) {} }
+    try { rawFs.rmSync(dest, { force: true }); } catch (_) {}
     throw e;
   }
 }
@@ -568,7 +571,7 @@ async function downloadViaUrl(url, dest, totalHint, log, onProgress) {
     },
   });
   try {
-    const size = fs.statSync(dest).size;
+    const size = rawFs.statSync(dest).size;
     if (onProgress) {
       const elapsed = Math.max(1, Date.now() - started);
       onProgress({ received: size, total: size, speed: Math.round((size / elapsed) * 1000) });
@@ -580,8 +583,8 @@ async function downloadViaUrl(url, dest, totalHint, log, onProgress) {
 async function downloadAsset(release, sha256, log, onProgress) {
   if (!sha256 || !/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('缺少有效 SHA256，无法校验更新包');
   const updatesDir = tempRootDir();
-  fs.rmSync(updatesDir, { recursive: true, force: true });
-  fs.mkdirSync(updatesDir, { recursive: true });
+  rawFs.rmSync(updatesDir, { recursive: true, force: true });
+  rawFs.mkdirSync(updatesDir, { recursive: true });
   const zipPath = path.join(updatesDir, release.asset.name);
   const channel = normalizeChannel(opts.updateChannel);
   const manual = channel !== 'auto';
@@ -613,20 +616,20 @@ async function downloadAsset(release, sha256, log, onProgress) {
         });
         if (onProgress) onProgress(getStatus());
       });
-      const size = fs.statSync(tmp).size;
+      const size = rawFs.statSync(tmp).size;
       if (release.asset.size && size !== release.asset.size) {
         throw new Error(`大小不一致（${size}/${release.asset.size}）`);
       }
       setState({ phase: 'verifying', progress: 99, downloaded: size, total: release.asset.size || size, speed: 0 });
       const got = await sha256File(tmp);
       if (got.toLowerCase() !== sha256.toLowerCase()) throw new Error('SHA256 校验不通过');
-      fs.rmSync(zipPath, { force: true });
-      fs.renameSync(tmp, zipPath);
+      rawFs.rmSync(zipPath, { force: true });
+      rawFs.renameSync(tmp, zipPath);
       log(`[update] download verified via ${cand.mirror.id} (${mode}), ${size} bytes`);
       return { zipPath, mirror: cand.mirror.label, mode };
     } catch (e) {
       lastErr = e;
-      try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+      try { rawFs.rmSync(tmp, { force: true }); } catch (_) {}
       cleanupPartFiles(tmp);
       log(`[update] download via ${cand.mirror.id} failed: ${(e && e.message) || e}`);
       if (manual) break;
@@ -641,8 +644,8 @@ async function downloadAsset(release, sha256, log, onProgress) {
 /* ---------------- 解压与差异对比 ---------------- */
 
 function extractZip(zipPath, targetDir) {
-  fs.rmSync(targetDir, { recursive: true, force: true });
-  fs.mkdirSync(targetDir, { recursive: true });
+  rawFs.rmSync(targetDir, { recursive: true, force: true });
+  rawFs.mkdirSync(targetDir, { recursive: true });
   const zip = new AdmZip(zipPath);
   const root = path.resolve(targetDir);
   for (const entry of zip.getEntries()) {
@@ -650,18 +653,18 @@ function extractZip(zipPath, targetDir) {
     if (!name || name.endsWith('/')) continue;
     const dest = path.resolve(root, name);
     if (!dest.startsWith(root + path.sep)) throw new Error('更新包包含非法路径: ' + name);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, entry.getData());
+    rawFs.mkdirSync(path.dirname(dest), { recursive: true });
+    rawFs.writeFileSync(dest, entry.getData());
   }
   return targetDir;
 }
 
 function walkFiles(dir, base = dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+  if (!rawFs.existsSync(dir)) return out;
+  for (const ent of rawFs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, ent.name);
     if (ent.isDirectory()) walkFiles(full, base, out);
-    else if (ent.isFile()) out.push({ rel: path.relative(base, full).split(path.sep).join('/'), full, size: fs.statSync(full).size });
+    else if (ent.isFile()) out.push({ rel: path.relative(base, full).split(path.sep).join('/'), full, size: rawFs.statSync(full).size });
   }
   return out;
 }
@@ -674,9 +677,9 @@ async function planDiff(stagingDir, installDir, log = () => {}) {
   for (const f of stageFiles) {
     const target = path.join(installDir, f.rel);
     let same = false;
-    if (fs.existsSync(target)) {
+    if (rawFs.existsSync(target)) {
       try {
-        const st = fs.statSync(target);
+        const st = rawFs.statSync(target);
         if (st.size === f.size) {
           const [a, b] = await Promise.all([sha256File(f.full), sha256File(target)]);
           same = a === b;
@@ -701,12 +704,16 @@ function generateApplyPowerShell() {
     'param([int]$WaitPid, [string]$Manifest)',
     "$ErrorActionPreference = 'Continue'",
     '$m = $null',
+    '$failed = $false',
+    '$log = Join-Path (Split-Path -Parent $Manifest) \'apply.log\'',
     'try {',
-    '  $deadline = (Get-Date).AddSeconds(30)',
+    "  Add-Content -LiteralPath $log -Value ('[' + (Get-Date).ToString('s') + '] waiting pid ' + $WaitPid)",
+    '  $deadline = (Get-Date).AddSeconds(60)',
     '  while ((Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 200 }',
-    '  Start-Sleep -Milliseconds 800',
+    '  if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { throw \'wait previous process timeout\' }',
+    '  Start-Sleep -Milliseconds 1000',
     '  $m = Get-Content -Raw -Encoding UTF8 -LiteralPath $Manifest | ConvertFrom-Json',
-    "  $log = Join-Path (Split-Path -Parent $Manifest) 'apply.log'",
+    "  $log = Join-Path $m.tempRoot 'apply.log'",
     "  Add-Content -LiteralPath $log -Value ('[' + (Get-Date).ToString('s') + '] apply ' + $m.version)",
     '  foreach ($rel in $m.files) {',
     '    $src = Join-Path $m.sourceDir $rel',
@@ -714,21 +721,23 @@ function generateApplyPowerShell() {
     '    $dir = Split-Path -Parent $dst',
     "    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }",
     '    $ok = $false',
-    '    for ($i = 0; $i -lt 20; $i++) {',
+    '    for ($i = 0; $i -lt 80; $i++) {',
     '      try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; $ok = $true; break } catch { Start-Sleep -Milliseconds 300 }',
     '    }',
-    "    if (-not $ok) { Add-Content -LiteralPath $log -Value ('copy failed: ' + $rel) }",
+    "    if ($ok) { Add-Content -LiteralPath $log -Value ('copied: ' + $rel) } else { $failed = $true; Add-Content -LiteralPath $log -Value ('copy failed: ' + $rel) }",
     '  }',
-    "  Add-Content -LiteralPath $log -Value 'apply done'",
-    "} catch { try { Add-Content -LiteralPath (Join-Path (Split-Path -Parent $Manifest) 'apply.log') -Value ('apply error: ' + $_) } catch {} }",
+    "  if (-not $failed) { Add-Content -LiteralPath $log -Value 'apply done' }",
+    "} catch { $failed = $true; try { Add-Content -LiteralPath $log -Value ('apply error: ' + $_) } catch {} }",
     'finally {',
     '  if ($m -ne $null) {',
-    '    Start-Sleep -Milliseconds 300',
-    '    try { Start-Process -FilePath (Join-Path $m.installDir $m.exeName) } catch {}',
-    '    Start-Sleep -Seconds 2',
-    '    if ($m.tempRoot) { try { Remove-Item -LiteralPath $m.tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {} }',
-    '    try { Remove-Item -LiteralPath $m.sourceDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}',
-    '    try { Remove-Item -LiteralPath $Manifest -Force -ErrorAction SilentlyContinue } catch {}',
+    '    if (-not $failed) {',
+    '      try { Start-Process -FilePath (Join-Path $m.installDir $m.exeName) -WorkingDirectory $m.installDir | Out-Null } catch { try { Add-Content -LiteralPath $log -Value (\'start failed: \' + $_) } catch {} }',
+    '      Start-Sleep -Seconds 3',
+    '      if ($m.tempRoot) { try { Remove-Item -LiteralPath $m.tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {} }',
+    '      try { Remove-Item -LiteralPath $Manifest -Force -ErrorAction SilentlyContinue } catch {}',
+    '    } else {',
+    "      try { Add-Content -LiteralPath $log -Value 'apply aborted, temp files kept for diagnosis' } catch {}",
+    '    }',
     '  }',
     '  try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch {}',
     '}',
@@ -737,7 +746,7 @@ function generateApplyPowerShell() {
 
 function writeApplyManifest(updatesDir, manifest) {
   const file = path.join(updatesDir, 'apply-manifest.json');
-  fs.writeFileSync(file, JSON.stringify(manifest, null, 2), 'utf8');
+  rawFs.writeFileSync(file, JSON.stringify(manifest, null, 2), 'utf8');
   return file;
 }
 
@@ -843,7 +852,7 @@ async function download() {
     setState({ phase: 'extracting', progress: 100, mirror: got.mirror });
     extractZip(got.zipPath, stagingDir);
     // 解压成功后立即删除压缩包，临时目录内不留大文件
-    try { fs.rmSync(got.zipPath, { force: true }); } catch (_) {}
+    try { rawFs.rmSync(got.zipPath, { force: true }); } catch (_) {}
     setState({ phase: 'comparing' });
     if (!opts.installDir) {
       // 开发模式或未打包：只完成下载与解压，随后清理自身临时目录
@@ -876,10 +885,10 @@ async function apply() {
   if (state.phase !== 'ready') throw new Error('更新包尚未下载校验完成');
   const updatesDir = tempRootDir();
   const stagingDir = path.join(updatesDir, `staging-${currentRelease.version}`);
-  if (!fs.existsSync(stagingDir)) throw new Error('更新解压目录不存在，请重新下载');
+  if (!rawFs.existsSync(stagingDir)) throw new Error('更新解压目录不存在，请重新下载');
   const diff = await planDiff(stagingDir, opts.installDir, opts.log);
   const scriptPath = makeApplyScriptPath(updatesDir);
-  fs.writeFileSync(scriptPath, generateApplyPowerShell(), 'utf8');
+  rawFs.writeFileSync(scriptPath, generateApplyPowerShell(), 'utf8');
   const manifestPath = writeApplyManifest(updatesDir, {
     version: currentRelease.version,
     sourceDir: stagingDir,

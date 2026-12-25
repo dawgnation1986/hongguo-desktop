@@ -1,14 +1,14 @@
 {
-  "version": "1.11.2",
-  "tag": "v1.11.2",
-  "notes": "修复暖白精修/内容卡片/跟随系统主题：设置页切换即时预览，主区域与弹窗、列表、表单全部浅色可读，未保存离开自动恢复；播放器统一剧集信息控件：封面、剧名、标签、集数与简介可点击进入剧详情，选集/全集/沉浸刷剧全部生效，全屏超过控件隐藏阈值后随控制条一起隐藏；去掉右上角胶囊；我的片单/点赞/喜欢卡片点击可直接播放（有记录续播，无记录播放第 1 集）。",
-  "published_at": "2026-12-26T02:45:00Z",
+  "version": "1.11.3",
+  "tag": "v1.11.3",
+  "notes": "修复自动更新解压 app.asar 报 Invalid package 的问题：更新器与启动修复改用 original-fs 处理更新包，加固重启替换脚本并修复更新失败文案重复。注意：v1.11.1 内置更新器受原问题影响无法自动升级，需手动解压 v1.11.3 覆盖安装目录一次；之后自动更新恢复正常。",
+  "published_at": "2026-12-26T02:55:00Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.2-win-x64.zip",
-      "size": 185947015,
-      "sha256": "195124c5cb86742e41250aa4c0302fdcf9f90aef69667fcc75f76cbb5a305794",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.2/HongGuoDesktop-1.11.2-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.3-win-x64.zip",
+      "size": 185947771,
+      "sha256": "7290068cf82c84cc47b4867bee39dcd9cc07a4ba066e75e75144f837bf46b162",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.3/HongGuoDesktop-1.11.3-win-x64.zip"
     }
   }
 }

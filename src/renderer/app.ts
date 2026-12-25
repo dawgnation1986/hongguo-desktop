@@ -5578,7 +5578,7 @@
   function updateStatusText(u) {
     const st = u || state.update || {};
     let text = UPDATE_PHASE_TEXT[st.phase] || UPDATE_PHASE_TEXT.idle;
-    if (st.error) text = `${text}：${st.error}`;
+    if (st.error && st.phase !== 'error') text = `${text}：${st.error}`;
     return text;
   }
 
