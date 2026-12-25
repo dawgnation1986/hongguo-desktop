@@ -245,6 +245,27 @@ async function deleteInteraction(options = {}) {
   return requireService().deleteInteraction(options);
 }
 
+/** 短信登录走官方 App Passport 直连接口，绕开官网页面风控与 DOM 变更。 */
+async function getLoginRegions() {
+  return requireService().getLoginRegions();
+}
+
+async function sendSmsCode(options = {}) {
+  return requireService().sendSmsCode(options);
+}
+
+async function loginWithSms(options = {}) {
+  return requireService().loginWithSms(options);
+}
+
+async function verifySmsMfa() {
+  return requireService().verifySmsMfa();
+}
+
+async function cancelSmsLogin() {
+  return requireService().cancelSmsLogin();
+}
+
 module.exports = {
   init,
   status,
@@ -271,4 +292,9 @@ module.exports = {
   publishInteraction,
   likeInteraction,
   deleteInteraction,
+  getLoginRegions,
+  sendSmsCode,
+  loginWithSms,
+  verifySmsMfa,
+  cancelSmsLogin,
 };

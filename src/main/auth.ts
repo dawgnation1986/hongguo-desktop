@@ -10,6 +10,7 @@
  */
 const { BrowserWindow, session } = require('electron');
 const { ORIGIN, UA } = require('./api');
+const cloud = require('./cloud');
 
 const COOKIE_URL = ORIGIN + '/';
 const LOGIN_PAGE = ORIGIN + '/';
@@ -43,6 +44,7 @@ class AuthManager {
     this._finishing = false;
     this._polling = false;
     this._destroyed = false;
+    this._smsMfa = null;
   }
 
   getProfile() {
@@ -56,13 +58,16 @@ class AuthManager {
   }
 
   async refreshProfile() {
+    const prev = this.store.getProfile();
     let p;
     try {
       p = await this.bridge.profile();
     } catch (e) {
-      return this.store.getProfile();
+      return prev;
     }
-    const prev = this.store.getProfile();
+    // 短信登录会话保存在账号服务中，官网隐藏窗口没有 Cookie；
+    // 此时官网 profile 返回空或游客资料不能把已登录的本地资料清掉。
+    if (!p || !p.userId) return prev;
     if (!sameProfile(prev, p)) {
       this.store.setProfile(p);
       this._emitProfile(p);
@@ -360,67 +365,56 @@ class AuthManager {
     const mobile = String(phone || '').trim();
     if (!PHONE_RE.test(mobile)) return { ok: false, message: '请输入正确的 11 位手机号' };
     try {
-      const win = await this._ensureLoginWindow();
-      if (win.isDestroyed()) return { ok: false, message: '登录会话已关闭' };
-      const res = await win.webContents.executeJavaScript(
-        `(async () => {
-          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-          const d = document.querySelector('[role="dialog"]');
-          if (!d) return { error: '登录组件尚未就绪，请稍后重试' };
-          const input = d.querySelector('input[placeholder="请输入手机号"]') || d.querySelector('input[type="tel"]');
-          if (!input) return { error: '登录组件缺少手机号输入框' };
-          input.focus();
-          const setVal = (el, value) => {
-            const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-            const prev = el.value;
-            setter.call(el, value);
-            const tracker = el._valueTracker;
-            if (tracker) tracker.setValue(prev || '');
-            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-          };
-          setVal(input, ${JSON.stringify(mobile)});
-          await sleep(220);
-          const findSend = () => [...d.querySelectorAll('span[role="button"],button')].find((x) => /获取验证码|重新获取|秒后|已发送/.test((x.textContent || '').trim()));
-          const send = findSend();
-          if (!send) return { error: '暂时找不到获取验证码按钮' };
-          const sendLabel = (send.textContent || '').trim();
-          if (!/获取验证码/.test(sendLabel)) return { error: '', sendText: sendLabel };
-          const disabled = send.getAttribute('aria-disabled') === 'true' || /disabled/.test(String(send.className || ''));
-          if (disabled) return { error: '手机号校验未通过，请检查号码后重试' };
-          send.click();
-          let last = '';
-          for (let i = 0; i < 24; i++) {
-            await sleep(250);
-            const errEl = d.querySelector('.web-login-error') || d.querySelector('[role="alert"]');
-            let errText = errEl ? (errEl.innerText || '').trim() : '';
-            if (!errText) {
-              const toast = [...document.querySelectorAll('[class*="toast"],[class*="Toast"],[class*="message"]')].map((x) => (x.innerText || '').trim()).find((t) => /验证码|失败|频繁|上限|风控|异常/.test(t));
-              if (toast) errText = toast;
-            }
-            const cur = findSend();
-            const txt = cur ? (cur.textContent || '').trim() : '';
-            last = txt;
-            if (errText) return { error: errText, sendText: txt };
-            if (txt && txt !== sendLabel) return { error: '', sendText: txt };
-            const closed = !document.querySelector('[role="dialog"]');
-            if (closed) return { error: '', sendText: '已发送' };
-          }
-          return { error: '', sendText: last || sendLabel };
-        })()`,
-        true
-      );
-      const message = (res && res.error) || '';
-      const sendText = (res && res.sendText) || '';
-      const ok = !message && (/秒|重新获取|已发送/.test(sendText) || (sendText && sendText !== '获取验证码'));
-      const failMsg = message
-        ? `验证码发送失败：${message}`
-        : '验证码发送失败。官网可能触发了频率限制或风控，请稍后重试，或直接使用「扫码登录」';
-      return { ok, message: message ? failMsg : (ok ? '验证码已发送' : failMsg) };
+      // 直接调用红果 App 官方 Passport 发码接口：不依赖官网页面 DOM，也不会被官网页面风控静默吞掉。
+      const res = await cloud.sendSmsCode({ regionCode: '86', phone: mobile });
+      if (res && res.success) {
+        const retryAfter = Number(res.retryAfter) || 60;
+        return {
+          ok: true,
+          retryAfter,
+          suggestAppCode: !!res.suggestAppCode,
+          message: `验证码已发送，${retryAfter} 秒后可重新获取`,
+        };
+      }
+      const raw = (res && res.error) || '验证码发送失败，请稍后重试';
+      const message = /红果 App/.test(raw)
+        ? raw
+        : `${raw}；也可以打开手机红果 App 获取验证码后直接填回此处登录`;
+      return { ok: false, message, suggestAppCode: !!(res && res.suggestAppCode), captchaRequired: !!(res && res.captchaRequired) };
     } catch (e) {
       return { ok: false, message: (e && e.message) || '验证码发送失败，请稍后重试' };
     }
+  }
+
+  async _completeSmsLogin(account) {
+    const acc = account || {};
+    const id = String(acc.id || acc.userId || '').trim();
+    if (!id) return { ok: false, message: '登录响应缺少账号信息，请重试' };
+    const prev = this.store.getProfile();
+    const profile = {
+      userId: id,
+      nickname: String(acc.nickname || '红果用户'),
+      avatarUrl: String(acc.avatarUrl || acc.avatar_url || acc.avatar || (prev && String(prev.userId) === id && prev.avatarUrl) || ''),
+      loginAt: Date.now(),
+    };
+    this._smsMfa = null;
+    this._stopPoll();
+    this._finished = true;
+    const win = this.loginWin;
+    this.loginWin = null;
+    this._ensurePromise = null;
+    if (win && !win.isDestroyed()) {
+      try { win.close(); } catch (_) {}
+    }
+    this.store.setProfile(profile);
+    this._emitProfile(profile);
+    try {
+      Promise.resolve(this.onLoginSuccess(profile)).catch((err) => this.log('[auth] cloud session hook failed: ' + ((err && err.message) || err)));
+    } catch (err) {
+      this.log('[auth] cloud session hook failed: ' + ((err && err.message) || err));
+    }
+    this.log(`[auth] sms login success: ${profile.nickname} (${profile.userId})`);
+    return { ok: true, profile };
   }
 
   async submitCode(phone, code) {
@@ -429,50 +423,42 @@ class AuthManager {
     if (!PHONE_RE.test(mobile)) return { ok: false, message: '请输入正确的 11 位手机号' };
     if (!/^\d{4,8}$/.test(smsCode)) return { ok: false, message: '请输入收到的短信验证码' };
     try {
-      const win = await this._ensureLoginWindow();
-      if (win.isDestroyed()) return { ok: false, message: '登录会话已关闭' };
-      const res = await win.webContents.executeJavaScript(
-        `(async () => {
-          const d = document.querySelector('[role="dialog"]');
-          if (!d) return { error: '登录组件尚未就绪，请稍后重试' };
-          const setVal = (input, value) => {
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-            setter.call(input, value);
-            input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-          };
-          const phoneInput = d.querySelector('input[placeholder="请输入手机号"]');
-          const codeInput = d.querySelector('input[placeholder="请输入验证码"]');
-          if (!phoneInput || !codeInput) return { error: '登录组件输入框不完整' };
-          setVal(phoneInput, ${JSON.stringify(mobile)});
-          setVal(codeInput, ${JSON.stringify(smsCode)});
-          codeInput.blur();
-          await new Promise((r) => setTimeout(r, 350));
-          const btn = d.querySelector('button[type="submit"]') || [...d.querySelectorAll('button')].find((x) => /登录\\/注册|登录|注册/.test((x.textContent || '').trim()));
-          if (!btn) return { error: '登录组件缺少提交按钮' };
-          const disabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true' || /disabled/.test(String(btn.className || ''));
-          if (disabled) return { error: '手机号或验证码未通过校验，请检查后重试' };
-          btn.click();
-          await new Promise((r) => setTimeout(r, 1800));
-          const errEl = d.querySelector('.web-login-error');
-          return { error: errEl ? (errEl.innerText || '').trim() : '' };
-        })()`,
-        true
-      );
-      let message = (res && res.error) || '';
-      if (message) return { ok: false, message };
-      // 正确验证码会通过 Cookie 落到共享会话里，这里等待后台轮询确认
-      const started = Date.now();
-      while (Date.now() - started < 6500) {
-        const profile = this.store.getProfile();
-        if (profile && profile.userId) return { ok: true, profile };
-        if (!this.loginWin || this.loginWin.isDestroyed()) {
-          const p2 = this.store.getProfile();
-          return p2 && p2.userId ? { ok: true, profile: p2 } : { ok: false, message: '登录状态未确认，请重试' };
-        }
-        await sleep(400);
+      let res;
+      if (this._smsMfa && this._smsMfa.phone === mobile) {
+        // 上一次登录要求上行短信二次验证：每次点击登录时继续查询验证结果。
+        res = await cloud.verifySmsMfa();
+      } else {
+        this._smsMfa = null;
+        res = await cloud.loginWithSms({ regionCode: '86', phone: mobile, code: smsCode });
       }
-      return { ok: true, pending: true };
+      if (res && res.status === 'mfa_required') {
+        this._smsMfa = { phone: mobile };
+        const v = res.verification || {};
+        const destination = v.destination ? `用手机号 ${v.destination} ` : '用本机手机号 ';
+        const content = v.content ? `发送「${v.content}」` : '按页面提示发送上行短信';
+        return {
+          ok: true,
+          pending: true,
+          mfaRequired: true,
+          message: `红果要求上行短信验证：请${destination}${content}，发送完成后再次点击登录`,
+        };
+      }
+      if (res && res.status === 'expired') {
+        this._smsMfa = null;
+        return { ok: false, message: '上行短信验证已超时，请重新获取验证码' };
+      }
+      if (res && res.status === 'pending') {
+        return {
+          ok: true,
+          pending: true,
+          mfaRequired: true,
+          message: '尚未收到上行短信确认，发送完成后再点击一次登录',
+        };
+      }
+      if (res && res.success && res.status === 'signed-in') {
+        return await this._completeSmsLogin(res.account);
+      }
+      return { ok: false, message: (res && res.error) || '登录失败，请检查验证码后重试' };
     } catch (e) {
       return { ok: false, message: (e && e.message) || '登录失败，请稍后重试' };
     }

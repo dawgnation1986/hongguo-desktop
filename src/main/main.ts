@@ -393,6 +393,16 @@ function linkCloudSession(profile, options = {}) {
   if (cloudLinkTask) return cloudLinkTask;
   cloudLinkTask = (async () => {
     try {
+      // 短信登录由账号服务直接建立 App 会话，没有官网 Cookie；
+      // 只要已有会话属于同一账号，直接复用，不能用空 Cookie 再验证一遍。
+      try {
+        const existing = await cloud.status();
+        if (existing && existing.signedIn && profile && String((existing.account && existing.account.id) || '') === String(profile.userId || '')) {
+          cloudStatusCache = existing;
+          sendToAll('cloud:update', existing);
+          return existing;
+        }
+      } catch (_) {}
       const st = await cloud.adoptWebSession(api.cookieHeader, {
         autoEnable: options.autoEnable !== false,
         force: !!options.force,
@@ -440,6 +450,71 @@ async function ensureCloudSession(options = {}) {
   }
 }
 
+async function cloudLibrary(kind, options = {}) {
+  const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
+  const count = Math.max(1, Math.min(50, Math.floor(Number(options.count) || 20)));
+  if (kind === 'favorites') {
+    const res = await cloud.favorites();
+    if (!res || !res.signedIn) throw Object.assign(new Error('请先登录红果账号，再查看账号数据'), { code: 'AUTH_REQUIRED' });
+    const items = (res.results || []).map((r) => ({
+      series_id: String(r.series_id || ''),
+      series_name: r.series_title || r.series_name || '',
+      series_cover: r.cover || r.series_cover || '',
+      series_intro: r.intro || r.series_intro || '',
+      episode_cnt: Number(r.total || r.episode_cnt) || 0,
+      right_text: '',
+      updated_at: Number(r.collectedAt || r.updated_at) || 0,
+    })).filter((r) => r.series_id && r.series_name);
+    return { kind, items, hasMore: false, nextOffset: items.length, unavailable: 0 };
+  }
+  if (kind === 'history') {
+    const res = await cloud.history(!!(options && options.force));
+    if (!res || !res.signedIn) throw Object.assign(new Error('请先登录红果账号，再查看账号数据'), { code: 'AUTH_REQUIRED' });
+    const items = (res.results || []).map((r) => ({
+      series_id: String(r.series_id || ''),
+      series_name: r.series_title || r.series_name || '',
+      series_cover: r.cover || r.series_cover || '',
+      series_intro: '',
+      episode_cnt: Number(r.total) || 0,
+      right_text: '',
+      item_id: String(r.episode_id || r.item_id || ''),
+      item_index: Number(r.vid_index) || 1,
+      progress: Number(r.currentTime) || 0,
+      duration: Number(r.duration) || 0,
+      updated_at: Number(r.updatedAt || r.updated_at) || 0,
+    })).filter((r) => r.series_id && r.series_name);
+    return { kind, items, hasMore: false, nextOffset: items.length, unavailable: 0 };
+  }
+  if (kind === 'likes') {
+    const res = await cloud.getLikes({ offset });
+    if (!res || !res.signedIn) throw Object.assign(new Error('请先登录红果账号，再查看账号数据'), { code: 'AUTH_REQUIRED' });
+    const items = (res.items || []).map((r) => ({
+      series_id: String(r.series_id || ''),
+      series_name: r.series_title || r.series_name || '',
+      series_cover: r.cover || r.series_cover || '',
+      series_intro: r.intro || r.series_intro || '',
+      episode_cnt: Number(r.total) || 0,
+      right_text: '',
+      tags: [],
+      item_id: '',
+      liked_at: 0,
+    })).filter((r) => r.series_id && r.series_name);
+    return { kind, items, hasMore: !!res.hasMore, nextOffset: Number(res.nextOffset) || items.length, unavailable: 0 };
+  }
+  throw new Error('不支持的账号数据类型');
+}
+
+async function accountLibrary(kind, options = {}) {
+  const profile = store.getProfile();
+  if (profile && (profile.userId || profile.nickname)) {
+    try {
+      const st = await cloud.status();
+      if (st && st.signedIn) return await cloudLibrary(kind, options);
+    } catch (_) {}
+  }
+  return officialBridge.library(kind, options);
+}
+
 async function accountSnapshot(options = {}) {
   const profile = store.getProfile();
   if (!profile || !(profile.userId || profile.nickname)) return { loggedIn: false, favorites: null, likes: null, history: null };
@@ -449,7 +524,7 @@ async function accountSnapshot(options = {}) {
     return { ...cached, loggedIn: true, cached: true };
   }
   const kinds = ['favorites', 'likes', 'history'];
-  const results = await Promise.allSettled(kinds.map((kind) => officialBridge.library(kind, { offset: 0, count: 20 })));
+  const results = await Promise.allSettled(kinds.map((kind) => accountLibrary(kind, { offset: 0, count: 20, force })));
   const next = { ...(cached || {}) };
   const failed = [];
   kinds.forEach((kind, i) => {
@@ -615,9 +690,9 @@ function registerIpc() {
   handle('auth:cancelLogin', () => auth.cancelLogin());
   handle('auth:logout', () => auth.logout());
   handle('auth:refresh', () => auth.refreshProfile());
-  handle('account:favorites', (options) => officialBridge.library('favorites', options || {}));
-  handle('account:likes', (options) => officialBridge.library('likes', options || {}));
-  handle('account:history', (options) => officialBridge.library('history', options || {}));
+  handle('account:favorites', (options) => accountLibrary('favorites', options || {}));
+  handle('account:likes', (options) => accountLibrary('likes', options || {}));
+  handle('account:history', (options) => accountLibrary('history', options || {}));
   handle('account:snapshot', (options) => accountSnapshot(options || {}));
 
   handle('cloud:status', async () => {

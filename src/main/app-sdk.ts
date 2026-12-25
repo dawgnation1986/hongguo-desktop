@@ -119,52 +119,90 @@ async function getEpisodes(seriesId, options = {}) {
   const pending = EPISODE_INFLIGHT.get(sid);
   if (pending) return pending;
   const task = (async () => {
-    const { Client } = requireSdk();
-    try {
-      const detail = await Client.getEpisodes(sid);
-      const list = Array.isArray(detail && detail.episodes) ? detail.episodes : [];
-      const items = list
+    const { Client, DramaSource } = requireSdk();
+    const normalizeItems = (list) => {
+      const items = (Array.isArray(list) ? list : [])
         .map((e, i) => ({
           index: i + 1,
-          episode_no: Number(e.index) || i + 1,
-          item_id: String(e.vid || ''),
-          summary: e.title || '',
-          cover: e.cover || '',
-          duration: Number(e.duration) || 0,
+          episode_no: Number((e && (e.vid_index || e.episode_no || e.index)) || 0) || i + 1,
+          item_id: String((e && (e.vid || e.item_id)) || ''),
+          summary: (e && e.title) || '',
+          cover: (e && e.cover) || '',
+          duration: Number(e && e.duration) || 0,
         }))
         .filter((e) => e.item_id);
       items.sort((a, b) => a.episode_no - b.episode_no);
-      items.forEach((e, i) => {
-        e.index = i + 1;
-      });
-      if (!items.length) throw new Error('App 未返回剧集列表（空 data，疑似风控）');
-      const meta = (detail && detail.meta) || {};
-      const payload = {
-        firstVid: items[0].item_id,
-        items,
-        count: items.length,
-        episode_cnt: Number(meta.episode_cnt) || items.length,
-        meta: {
-          title: meta.title || '',
-          abstract: meta.abstract || '',
-          cover: meta.cover || '',
-          status: meta.status || '',
-          tags: meta.tags || [],
-          category: meta.category || [],
-        },
-        source: 'app',
-      };
-      writeEpisodeDiskCache(sid, payload);
-      EPISODE_MEM.set(sid, { at: Date.now(), payload });
-      return payload;
-    } catch (e) {
-      const cached = readEpisodeDiskCache(sid);
-      if (cached) {
-        EPISODE_MEM.set(sid, { at: Date.now(), payload: cached });
-        return cached;
+      items.forEach((e, i) => { e.index = i + 1; });
+      return items;
+    };
+    let lastErr = null;
+
+    // 主链路：红果 App 7.x 的 video_detail/v1（和取流共用同一套匿名播放设备身份）。
+    // 旧 multi_video_detail/v1 目前会对新剧持续返回 HTTP 200 + 空 data，不能再作为唯一来源。
+    try {
+      const detail = await DramaSource.fetchAppEpisodeList(sid);
+      const items = normalizeItems(detail && detail.episodes);
+      if (items.length) {
+        const payload = {
+          firstVid: items[0].item_id,
+          items,
+          count: items.length,
+          episode_cnt: Math.max(Number(detail && detail.total) || 0, items.length),
+          meta: {
+            title: (detail && detail.series_title) || '',
+            abstract: (detail && detail.description) || '',
+            cover: (detail && detail.cover) || '',
+            status: '',
+            tags: [],
+            category: [],
+          },
+          source: 'app',
+        };
+        writeEpisodeDiskCache(sid, payload);
+        EPISODE_MEM.set(sid, { at: Date.now(), payload });
+        return payload;
       }
-      throw e;
+      lastErr = new Error('App 详情接口未返回剧集列表');
+    } catch (e) {
+      lastErr = e;
     }
+
+    // 兼容兜底：旧版 multi_video_detail/v1（旧剧可能仍有数据）。
+    try {
+      const detail = await Client.getEpisodes(sid);
+      const items = normalizeItems(detail && detail.episodes);
+      if (items.length) {
+        const meta = (detail && detail.meta) || {};
+        const payload = {
+          firstVid: items[0].item_id,
+          items,
+          count: items.length,
+          episode_cnt: Math.max(Number(meta.episode_cnt) || 0, items.length),
+          meta: {
+            title: meta.title || '',
+            abstract: meta.abstract || '',
+            cover: meta.cover || '',
+            status: meta.status || '',
+            tags: meta.tags || [],
+            category: meta.category || [],
+          },
+          source: 'app',
+        };
+        writeEpisodeDiskCache(sid, payload);
+        EPISODE_MEM.set(sid, { at: Date.now(), payload });
+        return payload;
+      }
+      lastErr = lastErr || new Error('App 未返回剧集列表（空 data，疑似风控）');
+    } catch (e) {
+      lastErr = lastErr || e;
+    }
+
+    const cached = readEpisodeDiskCache(sid);
+    if (cached) {
+      EPISODE_MEM.set(sid, { at: Date.now(), payload: cached });
+      return cached;
+    }
+    throw lastErr || new Error('App 未返回剧集列表（空 data，疑似风控）');
   })();
   EPISODE_INFLIGHT.set(sid, task);
   try {

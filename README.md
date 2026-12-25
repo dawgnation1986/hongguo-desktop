@@ -11,7 +11,7 @@
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 > `vendor/drama` 中的播放取流与账号云同步模块来自 `jackotom/hongguo-drama`（GPL-3.0-only），来源与授权说明见 `vendor/drama/NOTICE.md`。
 
-## 功能（v1.10.0）
+## 功能（v1.10.1）
 
 - **v1.10.0 云更新**：
   - 自动检测 GitHub 最新 Release：并发请求 GitHub API、各国内镜像代理的 API 与仓库根目录 `update.json`，谁先返回有效版本信息就用谁，兼容 GitHub API 被墙或限流的情况
@@ -137,7 +137,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.10.0-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
+1. 解压 `dist/HongGuoDesktop-1.10.1-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -197,7 +197,7 @@ npm install                 # 运行依赖 adm-zip、heic-convert；devDependenc
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.10.0-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.10.1-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -268,6 +268,11 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.10.1（2026-12-26）
+
+- 验证码登录改走红果 App 官方 Passport 直连发码与短信登录接口，不再依赖官网登录页面 DOM；实测完整 Electron IPC 发码成功，并支持发码风控时提示改用手机红果 App 获取验证码、上行短信二次验证；登录完成后自动复用 App 账号会话，个人片单/点赞/历史改由云端接口读取
+- 修复《诡梦世界》等新剧完整分集失败：旧 `multi_video_detail/v1` 对多部剧持续返回 HTTP 200 空 data，切换到红果 App 7.x 的 `video_detail/v1`（与播放共用匿名设备身份），实测《诡梦世界》返回 76 集、其他 4 部剧返回 80–617 集；保留旧接口与磁盘缓存兜底
 
 ### v1.10.0（2026-12-25）
 

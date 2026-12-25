@@ -2596,10 +2596,10 @@
     }
   }
 
-  function startLoginCountdown() {
+  function startLoginCountdown(seconds = 60) {
     const lm = state.loginModal;
     if (!lm) return;
-    lm.countdown = 60;
+    lm.countdown = Math.max(1, Math.round(Number(seconds) || 60));
     if (lm.countdownTimer) clearInterval(lm.countdownTimer);
     syncLoginButtonsDom();
     lm.countdownTimer = setInterval(() => {
@@ -2638,7 +2638,7 @@
       if (res && res.ok) {
         lm.info = res.message || '验证码已发送，请查收短信';
         lm.error = '';
-        startLoginCountdown();
+        startLoginCountdown(Number(res.retryAfter) || 60);
         const codeInput = $('#login-code-input');
         if (codeInput) {
           try { codeInput.focus({ preventScroll: true }); } catch (_) {}
@@ -2696,7 +2696,8 @@
           applyAuthProfile(res.profile, { notify: true });
           closeModal();
         } else {
-          lm.info = '登录确认中，请在手机上完成验证…';
+          lm.info = res.message || '登录确认中，请在手机上完成验证…';
+          lm.error = '';
           syncLoginMessageDom();
         }
       } else {
