@@ -1,14 +1,14 @@
 {
-  "version": "1.10.1",
-  "tag": "v1.10.1",
-  "notes": "验证码登录改走红果 App 官方直连发码与短信登录接口，修复官网登录页风控导致验证码发不出去；完整分集切换到 App 7.x video_detail 接口，修复《诡梦世界》等新剧选集只显示前 5 集的问题；短信登录后的片单、点赞与历史改由云端会话读取",
-  "published_at": "2026-12-25T16:30:00Z",
+  "version": "1.11.0",
+  "tag": "v1.11.0",
+  "notes": "新增独立设置页面并按播放、外观、弹幕、存储、后台、更新修复、反馈通知、关于 8 类分区；新增标题栏通知铃铛与通知抽屉，支持系统公告、版本更新、反馈受理与官方回复；新增一键反馈与建议并自动附带设备信息和版本；官网更新通道与 GitHub Release 国内镜像双路测速、SHA256 校验、差异更新；更新包统一在程序自身目录 .hg-update-tmp 内解压并自动清理；启动失败显示报错与详情界面，可从官网服务器拉取修复包自动替换重启；修复从沉浸刷剧页进入设置页被隐藏与反馈页定时重绘导致输入中断的问题。",
+  "published_at": "2026-12-25T17:15:00Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.10.1-win-x64.zip",
-      "size": 185919703,
-      "sha256": "b2010c6bbd1e65add2633d5af40e5aec219b860f80e44cb013ed8f21ab18f98c",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.10.1/HongGuoDesktop-1.10.1-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.0-win-x64.zip",
+      "size": 185936746,
+      "sha256": "c5d7b66aa9fd2feff6cc1f6d4a2669a9ba67f7ce299134d62b6139156b4e08c1",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.0/HongGuoDesktop-1.11.0-win-x64.zip"
     }
   }
 }

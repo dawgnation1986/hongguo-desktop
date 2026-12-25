@@ -136,6 +136,15 @@ contextBridge.exposeInMainWorld('hongguo', {
     apply: () => call('update:apply'),
     onStatus: (cb) => subscribe('update:status', cb),
   },
+  site: {
+    info: () => call('site:info'),
+    notifications: (force) => call('site:notifications', !!force),
+    feedbackList: (force) => call('site:feedbackList', !!force),
+    submitFeedback: (payload) => call('site:submitFeedback', payload || {}),
+    markRead: (id) => call('site:markRead', Number(id) || 0),
+    repair: () => call('site:repair'),
+    onUpdate: (cb) => subscribe('site:update', cb),
+  },
   win: {
     minimize: () => ipcRenderer.send('window:minimize'),
     maximizeToggle: () => ipcRenderer.send('window:maximizeToggle'),

@@ -14,6 +14,8 @@ const appSdk = require('./app-sdk');
 const appContent = require('./app-content');
 const cloud = require('./cloud');
 const updater = require('./updater');
+const siteSync = require('./site-sync');
+const recovery = require('./recovery');
 
 const DATA_DIR = process.env.HONGGUO_DATA_DIR
   ? path.resolve(process.env.HONGGUO_DATA_DIR)
@@ -270,8 +272,15 @@ async function prefetchStartupFirstEpisode(seriesId, definition, feed, item) {
 function log(...args) {
   const line = `[${new Date().toISOString()}] ${args.join(' ')}`;
   try {
-    if (!logStream) logStream = fs.createWriteStream(path.join(DATA_DIR, 'app.log'), { flags: 'a' });
-    logStream.write(line + '\n');
+    if (!logStream) {
+      let ready = false;
+      try { ready = fs.statSync(DATA_DIR).isDirectory(); } catch (_) {}
+      if (ready) {
+        logStream = fs.createWriteStream(path.join(DATA_DIR, 'app.log'), { flags: 'a' });
+        logStream.on('error', () => { try { logStream.destroy(); } catch (_) {} logStream = null; });
+      }
+    }
+    if (logStream) logStream.write(line + '\n');
   } catch (_) {}
   if (!app.isPackaged) console.log(line);
 }
@@ -586,6 +595,17 @@ function createWindow() {
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault());
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return;
+    log(`[startup] renderer load failed (${code} ${desc}) ${url || ''}`);
+    recovery.showStartupError(new Error(`界面加载失败（${code} ${desc}）`), { dataDir: DATA_DIR, installDir: app.isPackaged ? path.dirname(app.getPath('exe')) : '' });
+  });
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    log('[startup] renderer process gone: ' + JSON.stringify(details || {}));
+    if (details && details.reason !== 'clean-exit') {
+      recovery.showStartupError(new Error(`渲染进程异常退出（${details.reason || 'unknown'}）`), { dataDir: DATA_DIR, installDir: app.isPackaged ? path.dirname(app.getPath('exe')) : '' });
+    }
+  });
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 
@@ -887,6 +907,22 @@ function registerIpc() {
     return saved;
   });
 
+  handle('site:info', () => siteSync.getInfo());
+  handle('site:notifications', (force) => siteSync.refreshNotifications(!!force));
+  handle('site:feedbackList', (force) => siteSync.refreshFeedbacks(!!force));
+  handle('site:submitFeedback', (payload) => siteSync.submitFeedback(payload || {}));
+  handle('site:markRead', (id) => siteSync.markRead(id));
+  handle('site:repair', async () => {
+    const res = await siteSync.repairNow();
+    if (res && res.ok) {
+      setTimeout(() => {
+        quitting = true;
+        app.quit();
+      }, 900);
+    }
+    return res;
+  });
+
   handle('update:status', () => updater.getStatus());
   handle('update:check', async (options) => {
     const o = options || {};
@@ -917,6 +953,18 @@ function registerIpc() {
   handle('stats:get', () => store.getStats());
   handle('stats:add', (seconds) => store.addWatch(seconds));
 }
+
+process.on('uncaughtException', (err) => {
+  log('[fatal] uncaughtException: ' + (err && err.stack ? err.stack : err));
+  if (!app.isReady() || !mainWindow) {
+    try {
+      recovery.showStartupError(err, { dataDir: DATA_DIR, installDir: app.isPackaged ? path.dirname(app.getPath('exe')) : (process.env.HONGGUO_UPDATE_INSTALL_DIR || '') });
+    } catch (_) {}
+  }
+});
+process.on('unhandledRejection', (err) => {
+  log('[warn] unhandledRejection: ' + (err && err.stack ? err.stack : err));
+});
 
 app.on('second-instance', () => {
   showMainWindow();
@@ -981,6 +1029,16 @@ app.whenReady().then(async () => {
         return cloud.logout().catch(() => {}).then(() => sendToAll('cloud:update', { signedIn: false, account: null }));
       },
     });
+    recovery.init({
+      dataDir: DATA_DIR,
+      installDir: packagedInstallDir,
+      log,
+    });
+    siteSync.init({
+      dataDir: DATA_DIR,
+      log,
+      onUpdate: (info) => sendToAll('site:update', info),
+    });
     registerIpc();
     createWindow();
     // 启动即开始预取首条推荐流与首集视频数据，与窗口渲染并行；渲染层首次 api:feed 复用同一请求
@@ -1029,7 +1087,15 @@ app.whenReady().then(async () => {
     log(`app ready, dataDir=${DATA_DIR}, streamPort=${streamServer.port}`);
   } catch (e) {
     log('startup failed: ' + (e && e.stack ? e.stack : e));
-    app.quit();
+    try {
+      recovery.showStartupError(e, {
+        dataDir: DATA_DIR,
+        installDir: app.isPackaged ? path.dirname(app.getPath('exe')) : (process.env.HONGGUO_UPDATE_INSTALL_DIR || ''),
+      });
+    } catch (err) {
+      log('show startup error failed: ' + err);
+      app.quit();
+    }
   }
 });
 
@@ -1044,6 +1110,7 @@ app.on('before-quit', () => {
     updateTimer = null;
   }
   try { appSdk.stopVideoWorkers(); } catch (_) {}
+  try { siteSync.destroy(); } catch (_) {}
   destroyTray();
   shutdownAux();
 });

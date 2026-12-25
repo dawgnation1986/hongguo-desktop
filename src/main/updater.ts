@@ -18,6 +18,7 @@ const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 const RAW_UPDATE_URLS = [
   `https://raw.githubusercontent.com/${REPO}/main/update.json`,
 ];
+const SITE_UPDATE_URL = 'https://hg.miyuku.dpdns.org/api.php?action=update';
 const MIRROR_PREFIXES = [
   { id: 'direct', label: 'GitHub 直连', prefix: '' },
   { id: 'ghfast', label: 'ghfast 国内加速', prefix: 'https://ghfast.top/' },
@@ -56,6 +57,15 @@ let state = {
 };
 let currentRelease = null;
 let busy = false;
+
+// 更新压缩包、解压目录与应用脚本全部放在程序自身目录下的临时文件夹，更新完成后自动清理
+function tempRootDir() {
+  if (opts.installDir) return path.join(opts.installDir, '.hg-update-tmp');
+  return path.join(opts.dataDir || process.cwd(), '.hg-update-tmp');
+}
+function cleanupTempDir() {
+  try { fs.rmSync(tempRootDir(), { recursive: true, force: true }); } catch (_) {}
+}
 
 /* ---------------- 基础 HTTP（支持重定向 / 超时 / 进度 / 落盘） ---------------- */
 
@@ -205,12 +215,14 @@ function normalizeUpdateJson(json) {
   const win = (json.assets && (json.assets['win-x64'] || json.assets.win)) || null;
   if (!win || !win.url) throw new Error('update.json 无 win-x64 资产');
   return {
-    source: 'update.json',
+    source: json.self_hosted ? 'site-update' : 'update.json',
+    selfHosted: !!json.self_hosted,
     version: normalizeVersion(json.version),
     tag: json.tag || `v${normalizeVersion(json.version)}`,
     notes: json.notes || '',
     publishedAt: json.published_at || '',
     asset: { name: win.name || `HongGuoDesktop-${normalizeVersion(json.version)}-win-x64.zip`, size: Number(win.size) || 0, url: win.url },
+    githubAssetUrl: /^https?:\/\//i.test(String(json.origin_url || '')) ? String(json.origin_url).trim() : '',
     sha256Name: `${win.name || 'HongGuoDesktop'}.sha256`,
     sha256Url: '',
     sha256: String(win.sha256 || '').trim(),
@@ -236,6 +248,7 @@ async function fetchReleaseInfo(log) {
     if (!m.prefix) continue;
     pushTask(m.id + '-api', withPrefix(m.prefix, API_URL), normalizeGithubRelease);
   }
+  pushTask('site-update', SITE_UPDATE_URL, normalizeUpdateJson);
   for (const raw of RAW_UPDATE_URLS) {
     pushTask('raw-update.json', raw, normalizeUpdateJson);
     for (const m of MIRROR_PREFIXES) {
@@ -290,13 +303,28 @@ async function probeMirror(url, mirror, timeoutMs = 4200) {
     const ms = Math.max(1, Date.now() - t0);
     const bytes = res.body ? res.body.length : 0;
     if (bytes < 1024) throw new Error('探测响应过小');
-    return { mirror, ms, bytes, speed: bytes / ms };
+    return { mirror, url: target, ms, bytes, speed: bytes / ms };
   } catch (e) {
     return { mirror, error: (e && e.message) || String(e), speed: -1 };
   }
 }
 
 async function probeMirrors(release, log) {
+  if (release.selfHosted) {
+    const siteMirror = { id: 'site', label: '官网服务器更新通道', prefix: '' };
+    const origin = release.githubAssetUrl || '';
+    const tasks = [probeMirror(release.asset.url, siteMirror, 4200)];
+    // 同时测速 GitHub 直连与国内加速镜像，官网通道不可用或较慢时自动切换
+    if (origin) {
+      for (const m of MIRROR_PREFIXES) tasks.push(probeMirror(origin, m, 3800));
+    }
+    const all = await Promise.all(tasks);
+    const siteProbe = all[0];
+    if (siteProbe.speed <= 0) log('[update] site mirror probe failed: ' + (siteProbe.error || ''));
+    const ok = all.filter((x) => x.speed > 0).sort((a, b) => b.speed - a.speed);
+    if (ok.length) return ok;
+    throw new Error('官网更新接口、GitHub 直连与国内镜像均暂时无法连接');
+  }
   const list = await Promise.all(MIRROR_PREFIXES.map((m) => probeMirror(release.asset.url, m, 4200)));
   const ok = list.filter((x) => x.speed > 0).sort((a, b) => b.speed - a.speed);
   for (const x of list) {
@@ -323,13 +351,14 @@ function sha256File(file) {
 
 async function downloadAsset(release, sha256, log, onProgress) {
   if (!sha256 || !/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('缺少有效 SHA256，无法校验更新包');
-  const updatesDir = path.join(opts.dataDir, 'updates');
+  const updatesDir = tempRootDir();
+  fs.rmSync(updatesDir, { recursive: true, force: true });
   fs.mkdirSync(updatesDir, { recursive: true });
   const zipPath = path.join(updatesDir, release.asset.name);
   const candidates = await probeMirrors(release, log);
   let lastErr = null;
   for (const cand of candidates) {
-    const url = withPrefix(cand.mirror.prefix, release.asset.url);
+    const url = cand.url || withPrefix(cand.mirror.prefix, release.asset.url);
     const tmp = zipPath + '.part';
     try {
       log(`[update] downloading via ${cand.mirror.id}: ${url}`);
@@ -460,6 +489,7 @@ function generateApplyPowerShell() {
     '    Start-Sleep -Milliseconds 300',
     '    try { Start-Process -FilePath (Join-Path $m.installDir $m.exeName) } catch {}',
     '    Start-Sleep -Seconds 2',
+    '    if ($m.tempRoot) { try { Remove-Item -LiteralPath $m.tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {} }',
     '    try { Remove-Item -LiteralPath $m.sourceDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}',
     '    try { Remove-Item -LiteralPath $Manifest -Force -ErrorAction SilentlyContinue } catch {}',
     '  }',
@@ -554,14 +584,18 @@ async function download() {
   busy = true;
   setState({ phase: 'downloading', error: '', progress: 0, downloaded: 0, total: release.asset.size || 0, speed: 0 });
   try {
+    cleanupTempDir();
     const got = await downloadAsset(release, release.sha256, opts.log, () => {});
-    const updatesDir = path.join(opts.dataDir, 'updates');
+    const updatesDir = tempRootDir();
     const stagingDir = path.join(updatesDir, `staging-${release.version}`);
     setState({ phase: 'extracting', progress: 100, mirror: got.mirror });
     extractZip(got.zipPath, stagingDir);
+    // 解压成功后立即删除压缩包，临时目录内不留大文件
+    try { fs.rmSync(got.zipPath, { force: true }); } catch (_) {}
     setState({ phase: 'comparing' });
     if (!opts.installDir) {
-      // 开发模式或未打包：只完成下载与解压，不生成可应用的差异计划
+      // 开发模式或未打包：只完成下载与解压，随后清理自身临时目录
+      cleanupTempDir();
       setState({ phase: 'ready', plan: { changed: [], unchanged: 0, total: 0, changedBytes: 0, previewOnly: true } });
       busy = false;
       return getStatus();
@@ -577,6 +611,7 @@ async function download() {
     busy = false;
     const message = (e && e.message) || '下载更新失败';
     opts.log('[update] download failed: ' + message);
+    cleanupTempDir();
     setState({ phase: 'error', error: message });
     return getStatus();
   }
@@ -587,7 +622,7 @@ async function apply() {
   if (!opts.installDir) throw new Error('当前为开发模式，不执行自动替换；请使用 Windows 打包版');
   if (opts.platform !== 'win32') throw new Error('自动替换当前仅支持 Windows 打包版');
   if (state.phase !== 'ready') throw new Error('更新包尚未下载校验完成');
-  const updatesDir = path.join(opts.dataDir, 'updates');
+  const updatesDir = tempRootDir();
   const stagingDir = path.join(updatesDir, `staging-${currentRelease.version}`);
   if (!fs.existsSync(stagingDir)) throw new Error('更新解压目录不存在，请重新下载');
   const diff = await planDiff(stagingDir, opts.installDir, opts.log);
@@ -596,6 +631,7 @@ async function apply() {
   const manifestPath = writeApplyManifest(updatesDir, {
     version: currentRelease.version,
     sourceDir: stagingDir,
+    tempRoot: updatesDir,
     installDir: opts.installDir,
     exeName: opts.exeName,
     files: diff.changed,

@@ -163,6 +163,7 @@
     downloads: '下载管理',
     creator: '创作者主页',
     me: '我的主页',
+    settings: '设置',
   };
 
   const EP_PAGE_SIZE = 30;
@@ -298,6 +299,9 @@
       canApply: false,
       auto: false,
     },
+    settingsSection: 'playback',
+    settingsDraft: null,
+    site: { deviceId: '', deviceInfo: null, unread: 0, items: [], feedbacks: [], loading: false, error: '' },
     appInfo: { version: '1.0.0', dataDir: '', platform: '' },
     history: [],
     favorites: [],
@@ -627,6 +631,7 @@
     if (page === 'favorites') return renderFavorites();
     if (page === 'downloads') return renderDownloads();
     if (page === 'me') return renderMe();
+    if (page === 'settings') return renderSettings();
     if (page === 'player') return enterPlayer();
     return renderHome();
   }
@@ -1790,6 +1795,7 @@
       els.shortsView.classList.add('hidden');
       els.shortsView.innerHTML = '';
     }
+    els.view.classList.remove('hidden');
   }
 
   async function ensureShortsLoaded(channel) {
@@ -5560,109 +5566,378 @@
     refreshUpdateBlock();
   }
 
-  function openSettings() {
-    const s = state.settings;
-    const root = $('#modal-root');
-    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
-      <div class="modal" role="dialog" aria-modal="true">
-        <div class="modal-head"><h2>设置</h2><button class="icon-btn" data-action="modal-close" title="关闭">${ICON('close')}</button></div>
-        <div class="modal-body">
-          <div class="form-row">
-            <div class="form-label"><span>默认清晰度</span><small>播放与下载时优先使用的档位</small></div>
-            <select class="form-select" id="set-definition">
-              <option value="720p" ${s.definition === '720p' ? 'selected' : ''}>720p 高清</option>
-              <option value="480p" ${s.definition === '480p' ? 'selected' : ''}>480p 标清</option>
-              <option value="360p" ${s.definition === '360p' ? 'selected' : ''}>360p 流畅</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>界面主题</span><small>暖白为浅色主题，内容卡片强调卡片层次，跟随系统会自动适配深色模式</small></div>
-            <select class="form-select" id="set-theme">
-              <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>沉浸暗场</option>
-              <option value="warm" ${s.theme === 'warm' ? 'selected' : ''}>暖白精修</option>
-              <option value="card" ${s.theme === 'card' ? 'selected' : ''}>内容卡片</option>
-              <option value="system" ${s.theme === 'system' ? 'selected' : ''}>跟随系统</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>默认播放倍速</span><small>进入播放器时使用，可在播放页 0.5x 到 3.0x 无级调节</small></div>
-            <select class="form-select" id="set-rate">
-              ${(() => {
-                const cur = Math.min(3, Math.max(0.5, Number(s.playbackRate) || 1));
-                const presets = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
-                const opts = presets.includes(cur) ? presets : [...presets, cur].sort((a, b) => a - b);
-                return opts.map((r) => `<option value="${r}" ${Math.abs(cur - r) < 0.005 ? 'selected' : ''}>${r.toFixed(2)}x</option>`).join('');
-              })()}
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>自动连播下一集</span><small>本集结束后自动播放下一集</small></div>
-            <label class="switch"><input type="checkbox" id="set-autonext" ${s.autoNext ? 'checked' : ''} /><span class="switch-track"></span></label>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>预加载下一集</span><small>播放当前集时后台缓存并解密下一集，切集更跟手</small></div>
-            <label class="switch"><input type="checkbox" id="set-preload" ${s.preloadNext !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>默认开启弹幕</span><small>播放页可在控制栏单独切换</small></div>
-            <label class="switch"><input type="checkbox" id="set-danmaku" ${s.danmaku ? 'checked' : ''} /><span class="switch-track"></span></label>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>弹幕字号</span><small>调整弹幕显示大小</small></div>
-            <select class="form-select" id="set-danmaku-size">
-              <option value="sm" ${s.danmakuSize === 'sm' ? 'selected' : ''}>小</option>
-              <option value="md" ${!s.danmakuSize || s.danmakuSize === 'md' ? 'selected' : ''}>标准</option>
-              <option value="lg" ${s.danmakuSize === 'lg' ? 'selected' : ''}>大</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>弹幕密度</span><small>少/标准/多，决定同屏显示数量</small></div>
-            <select class="form-select" id="set-danmaku-density">
-              <option value="few" ${s.danmakuDensity === 'few' ? 'selected' : ''}>少</option>
-              <option value="normal" ${!s.danmakuDensity || s.danmakuDensity === 'normal' ? 'selected' : ''}>标准</option>
-              <option value="many" ${s.danmakuDensity === 'many' ? 'selected' : ''}>多</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>弹幕透明度</span><small>${Math.round((Number(s.danmakuOpacity) || 0.92) * 100)}%</small></div>
-            <input class="form-range" id="set-danmaku-opacity" type="range" min="30" max="100" step="5" value="${Math.round((Number(s.danmakuOpacity) || 0.92) * 100)}" />
-          </div>
-          <div class="form-row column">
-            <div class="form-label"><span>ffmpeg 路径（可选）</span><small>下载合成时使用；留空会自动检测系统 ffmpeg，找不到则首次自动下载</small></div>
-            <input class="form-input" id="set-ffmpeg" type="text" placeholder="例如 D:\\tools\\ffmpeg\\bin\\ffmpeg.exe" value="${esc(s.ffmpegPath || '')}" />
-          </div>
-          <div class="form-row column">
-            <div class="form-label"><span>数据目录</span><small>设置、观看记录、下载文件与缓存均保存在这里</small></div>
-            <div class="path-box"><code>${esc(state.appInfo.dataDir || '')}</code><button class="btn small ghost" data-action="open-datadir">${ICON('folder')}<span>打开目录</span></button></div>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>关闭主窗口时</span><small>常驻托盘会继续保留后台播放与预加载，右键托盘图标或托盘菜单可彻底退出</small></div>
-            <select class="form-select" id="set-close-action">
-              <option value="tray" ${s.closeAction !== 'exit' ? 'selected' : ''}>最小化到系统托盘，常驻后台</option>
-              <option value="exit" ${s.closeAction === 'exit' ? 'selected' : ''}>直接退出程序</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>自动检查更新</span><small>启动后自动检测 GitHub 最新 Release（GitHub API 不可用时自动尝试镜像与 update.json）</small></div>
-            <label class="switch"><input type="checkbox" id="set-autoupdate" ${s.autoUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
-          </div>
-          <div class="form-row">
-            <div class="form-label"><span>自动下载并准备更新</span><small>检测到新版本后自动测速下载、校验解压并对比差异；准备完成后由你确认重启更新，避免播放中强制退出</small></div>
-            <label class="switch"><input type="checkbox" id="set-autodownload" ${s.autoDownloadUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
-          </div>
-          ${updateBlockHtml()}
-          <div class="about-box">
-            <div class="about-title">红果短剧桌面版 v${esc(state.appInfo.version || '1.0.0')}</div>
-            <div>自绘界面 + 原生数据层的非官方桌面客户端，不加载官网页面。接口与内容版权归平台所有，仅供个人学习研究使用。</div>
-          </div>
-        </div>
-        <div class="modal-foot">
-          <button class="btn ghost" data-action="modal-close">取消</button>
-          <button class="btn primary" data-action="settings-save">${ICON('check')}<span>保存设置</span></button>
-        </div>
+  const SETTINGS_SECTIONS = [
+    { key: 'playback', label: '播放设置', desc: '清晰度、倍速与自动连播', icon: 'play' },
+    { key: 'appearance', label: '外观界面', desc: '主题与界面风格', icon: 'spark' },
+    { key: 'danmaku', label: '弹幕设置', desc: '开关、字号、密度与透明度', icon: 'comment' },
+    { key: 'storage', label: '下载与存储', desc: 'ffmpeg 与本地数据目录', icon: 'download' },
+    { key: 'startup', label: '启动与后台', desc: '关闭行为与启动预取', icon: 'shorts' },
+    { key: 'update', label: '更新与修复', desc: '自动更新、镜像与启动修复', icon: 'refresh' },
+    { key: 'feedback', label: '反馈与通知', desc: '问题建议、设备信息与通知', icon: 'comment' },
+    { key: 'about', label: '关于软件', desc: '版本信息与使用说明', icon: 'info' },
+  ];
+
+  function openSettings(section) {
+    state.settingsDraft = { ...state.settings };
+    if (section && SETTINGS_SECTIONS.some((x) => x.key === section)) state.settingsSection = section;
+    if (state.page === 'settings') {
+      renderSettings();
+    } else {
+      navigateRoot('settings');
+    }
+    if (state.settingsSection === 'feedback' && window.hongguo.site) {
+      setTimeout(() => loadSiteFeedback(true), 0);
+    }
+  }
+
+  function collectSettingsForm() {
+    const d = { ...(state.settingsDraft || state.settings) };
+    const val = (id) => { const el = $(id); return el ? el.value : undefined; };
+    const chk = (id) => { const el = $(id); return el ? !!el.checked : undefined; };
+    if ($('#set-definition')) d.definition = val('#set-definition');
+    if ($('#set-theme')) d.theme = val('#set-theme');
+    if ($('#set-rate')) d.playbackRate = Math.min(3, Math.max(0.5, Number(val('#set-rate')) || 1));
+    if ($('#set-autonext')) d.autoNext = chk('#set-autonext');
+    if ($('#set-preload')) d.preloadNext = chk('#set-preload');
+    if ($('#set-danmaku')) d.danmaku = chk('#set-danmaku');
+    if ($('#set-danmaku-size')) d.danmakuSize = val('#set-danmaku-size');
+    if ($('#set-danmaku-density')) d.danmakuDensity = val('#set-danmaku-density');
+    if ($('#set-danmaku-opacity')) d.danmakuOpacity = Math.max(0.3, Math.min(1, Number(val('#set-danmaku-opacity')) / 100));
+    if ($('#set-ffmpeg')) d.ffmpegPath = String(val('#set-ffmpeg') || '').trim();
+    if ($('#set-close-action')) d.closeAction = val('#set-close-action') === 'exit' ? 'exit' : 'tray';
+    if ($('#set-autoupdate')) d.autoUpdate = chk('#set-autoupdate');
+    if ($('#set-autodownload')) d.autoDownloadUpdate = chk('#set-autodownload');
+    state.settingsDraft = d;
+    return d;
+  }
+
+  async function saveSettingsPage() {
+    const patch = collectSettingsForm();
+    try {
+      state.settings = await window.hongguo.settings.set(patch);
+      state.settingsDraft = { ...state.settings };
+      applyTheme();
+      if (state.danmakuLayer && state.danmakuLayer.setConfig) {
+        state.danmakuLayer.setConfig({ size: state.settings.danmakuSize, density: state.settings.danmakuDensity, opacity: state.settings.danmakuOpacity });
+      }
+      if (state.player) setPlaybackRate(state.settings.playbackRate, false);
+      showToast('设置已保存', 'success');
+    } catch (e) {
+      showToast('保存失败: ' + ((e && e.message) || '请稍后重试'), 'error');
+    }
+  }
+
+  function settingsPlaybackHtml(s) {
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>播放与清晰度</h3><p>控制默认清晰度、播放倍速和连续观看体验</p></div>
+      <div class="form-row"><div class="form-label"><span>默认清晰度</span><small>播放与下载时优先使用的档位</small></div>
+        <select class="form-select" id="set-definition">
+          <option value="720p" ${s.definition === '720p' ? 'selected' : ''}>720p 高清</option>
+          <option value="480p" ${s.definition === '480p' ? 'selected' : ''}>480p 标清</option>
+          <option value="360p" ${s.definition === '360p' ? 'selected' : ''}>360p 流畅</option>
+        </select></div>
+      <div class="form-row"><div class="form-label"><span>默认播放倍速</span><small>进入播放器时使用，可在播放页 0.5x 到 3.0x 无级调节</small></div>
+        <select class="form-select" id="set-rate">${(() => {
+          const cur = Math.min(3, Math.max(0.5, Number(s.playbackRate) || 1));
+          const presets = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+          const opts = presets.includes(cur) ? presets : [...presets, cur].sort((a, b) => a - b);
+          return opts.map((r) => `<option value="${r}" ${Math.abs(cur - r) < 0.005 ? 'selected' : ''}>${r.toFixed(2)}x</option>`).join('');
+        })()}</select></div>
+      <div class="form-row"><div class="form-label"><span>自动连播下一集</span><small>本集结束后自动播放下一集</small></div>
+        <label class="switch"><input type="checkbox" id="set-autonext" ${s.autoNext ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+      <div class="form-row"><div class="form-label"><span>预加载下一集</span><small>播放当前集时后台预取并解密下一集，切集更跟手</small></div>
+        <label class="switch"><input type="checkbox" id="set-preload" ${s.preloadNext !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+    </div>
+    <div class="settings-info-card"><strong>独立视频工作线程</strong><p>取流、下载与解密运行在独立 utilityProcess 工作线程中，启动阶段即并行预取首条推荐与首集视频，不阻塞界面主线程。</p></div>`;
+  }
+
+  function settingsAppearanceHtml(s) {
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>界面主题</h3><p>选择适合你的观看氛围，切换后立即生效</p></div>
+      <div class="form-row"><div class="form-label"><span>界面主题</span><small>暖白为浅色主题，内容卡片强调卡片层次，跟随系统会自动适配深色模式</small></div>
+        <select class="form-select" id="set-theme">
+          <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>沉浸暗场</option>
+          <option value="warm" ${s.theme === 'warm' ? 'selected' : ''}>暖白精修</option>
+          <option value="card" ${s.theme === 'card' ? 'selected' : ''}>内容卡片</option>
+          <option value="system" ${s.theme === 'system' ? 'selected' : ''}>跟随系统</option>
+        </select></div>
+    </div>
+    <div class="settings-info-card"><strong>界面布局</strong><p>左侧导航可快速切换沉浸刷剧、首页推荐、App 发现、搜索、热播榜、分类、观看记录、我的片单、下载管理和我的主页；标题栏支持全局搜索与消息铃铛。</p></div>`;
+  }
+
+  function settingsDanmakuHtml(s) {
+    const pct = Math.round((Number(s.danmakuOpacity) || 0.92) * 100);
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>弹幕显示</h3><p>控制弹幕开关、字号、同屏密度和整体透明度</p></div>
+      <div class="form-row"><div class="form-label"><span>默认开启弹幕</span><small>播放页可在控制栏单独切换</small></div>
+        <label class="switch"><input type="checkbox" id="set-danmaku" ${s.danmaku ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+      <div class="form-row"><div class="form-label"><span>弹幕字号</span><small>调整弹幕显示大小</small></div>
+        <select class="form-select" id="set-danmaku-size">
+          <option value="sm" ${s.danmakuSize === 'sm' ? 'selected' : ''}>小</option>
+          <option value="md" ${!s.danmakuSize || s.danmakuSize === 'md' ? 'selected' : ''}>标准</option>
+          <option value="lg" ${s.danmakuSize === 'lg' ? 'selected' : ''}>大</option>
+        </select></div>
+      <div class="form-row"><div class="form-label"><span>弹幕密度</span><small>少 / 标准 / 多，决定同屏显示数量</small></div>
+        <select class="form-select" id="set-danmaku-density">
+          <option value="few" ${s.danmakuDensity === 'few' ? 'selected' : ''}>少</option>
+          <option value="normal" ${!s.danmakuDensity || s.danmakuDensity === 'normal' ? 'selected' : ''}>标准</option>
+          <option value="many" ${s.danmakuDensity === 'many' ? 'selected' : ''}>多</option>
+        </select></div>
+      <div class="form-row"><div class="form-label"><span>弹幕透明度</span><small id="set-danmaku-opacity-val">${pct}%</small></div>
+        <input class="form-range" id="set-danmaku-opacity" type="range" min="30" max="100" step="5" value="${pct}" /></div>
+    </div>`;
+  }
+
+  function settingsStorageHtml(s) {
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>下载与本地存储</h3><p>所有数据保存在便携数据目录内，不会写入系统盘用户目录</p></div>
+      <div class="form-row column"><div class="form-label"><span>ffmpeg 路径（可选）</span><small>下载合成时使用；留空会自动检测系统 ffmpeg，找不到则首次自动下载</small></div>
+        <input class="form-input" id="set-ffmpeg" type="text" placeholder="例如 D:\\tools\\ffmpeg\\bin\\ffmpeg.exe" value="${esc(s.ffmpegPath || '')}" /></div>
+      <div class="form-row"><div class="form-label"><span>数据目录</span><small>设置、观看记录、下载文件与缓存均保存在这里</small></div>
+        <div class="path-box"><code>${esc(state.appInfo.dataDir || '')}</code><button class="btn small ghost" data-action="open-datadir">${ICON('folder')}<span>打开目录</span></button></div></div>
+    </div>
+    <div class="settings-info-card"><strong>更新临时目录策略</strong><p>更新包下载、校验和解压全部发生在程序自身目录下的 <code>.hg-update-tmp</code>，更新完成后由应用脚本自动清理，不在系统临时目录或数据目录残留压缩包与中间文件。</p></div>`;
+  }
+
+  function settingsStartupHtml(s) {
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>启动与后台驻留</h3><p>决定关闭主窗口后的行为，以及启动阶段的后台预热方式</p></div>
+      <div class="form-row"><div class="form-label"><span>关闭主窗口时</span><small>常驻托盘会继续保留后台播放与预加载，右键托盘图标或托盘菜单可彻底退出</small></div>
+        <select class="form-select" id="set-close-action">
+          <option value="tray" ${s.closeAction !== 'exit' ? 'selected' : ''}>最小化到系统托盘，常驻后台</option>
+          <option value="exit" ${s.closeAction === 'exit' ? 'selected' : ''}>直接退出程序</option>
+        </select></div>
+    </div>
+    <div class="settings-info-card"><strong>多线程启动预取</strong><p>应用启动时主进程立即预取推荐流，独立视频工作线程同步注册播放设备并准备首集取流；界面渲染与视频数据拉取并行进行，不等主线程串行执行。</p></div>`;
+  }
+
+  function settingsUpdateHtml(s) {
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>自动更新</h3><p>检测 GitHub Release 与官网更新接口，测速直连或国内高速镜像后校验 SHA256 并差异更新</p></div>
+      <div class="form-row"><div class="form-label"><span>自动检查更新</span><small>启动后自动检测最新版本（GitHub API 不可用时自动尝试镜像、官网接口与 update.json）</small></div>
+        <label class="switch"><input type="checkbox" id="set-autoupdate" ${s.autoUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+      <div class="form-row"><div class="form-label"><span>自动下载并准备更新</span><small>检测到新版本后自动测速下载、校验解压并对比差异；准备完成后由你确认重启更新，避免播放中强制退出</small></div>
+        <label class="switch"><input type="checkbox" id="set-autodownload" ${s.autoDownloadUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+    </div>
+    <div class="settings-card settings-update-card">${updateBlockHtml()}</div>
+    <div class="settings-card">
+      <div class="settings-card-head"><h3>启动失败修复</h3><p>如果客户端无法正常启动或关键文件损坏，可从官网服务器拉取最新修复包并自动替换重启</p></div>
+      <div class="form-row"><div class="form-label"><span>从服务器获取修复包</span><small>接口：hg.miyuku.dpdns.org/api.php?action=update，下载后在程序目录临时解压并自动清理</small></div>
+        <button class="btn ghost small" data-action="site-repair">${ICON('refresh')}<span>拉取修复包</span></button></div>
+    </div>`;
+  }
+
+  function settingsFeedbackHtml() {
+    const st = state.site || {};
+    const unread = Number(st.unread) || 0;
+    const fbList = Array.isArray(st.feedbacks) ? st.feedbacks : [];
+    const typeLabel = { bug: '问题反馈', suggestion: '功能建议', other: '其他' };
+    const statusLabel = { open: '待处理', processing: '处理中', resolved: '已解决' };
+    const rows = fbList.map((f) => `<div class="fb-history-item">
+        <div class="fb-history-head"><span class="pill ${esc(f.status || 'open')}">${statusLabel[f.status] || '待处理'}</span><strong>${esc(f.title || '反馈 #' + f.id)}</strong><small>${esc((f.created_at || '').replace('T', ' ').slice(0, 16))}</small></div>
+        <div class="fb-history-body">${esc(f.content || '')}</div>
+        ${f.reply ? `<div class="fb-history-reply"><span>官方回复</span><p>${esc(f.reply)}</p></div>` : ''}
+      </div>`).join('');
+    return `<div class="settings-card">
+      <div class="settings-card-head"><h3>问题反馈与建议</h3><p>一键反馈使用中遇到的问题或功能建议，客户端会自动附带设备与版本信息，回复会通过通知铃铛送达</p></div>
+      <div class="fb-form-grid">
+        <div class="field-block"><label>反馈类型</label><select class="form-select" id="fb-type"><option value="suggestion">功能建议</option><option value="bug">问题反馈</option><option value="other">其他</option></select></div>
+        <div class="field-block"><label>联系方式（可选）</label><input class="form-input" id="fb-contact" type="text" placeholder="QQ / 微信 / 邮箱，方便进一步沟通" /></div>
+        <div class="field-block full"><label>标题（可选）</label><input class="form-input" id="fb-title" type="text" maxlength="80" placeholder="一句话概括问题或建议" /></div>
+        <div class="field-block full"><label>详细描述</label><textarea class="form-input fb-textarea" id="fb-content" maxlength="2000" placeholder="请描述问题出现的步骤、现象或你希望新增的功能…"></textarea></div>
+      </div>
+      <div class="fb-form-foot"><div class="fb-device-line">设备 ID：<code>${esc(st.deviceId || '正在注册…')}</code> · 客户端 v${esc(state.appInfo.version || '')}</div><button class="btn primary" data-action="feedback-submit">${ICON('check')}<span>提交反馈</span></button></div>
+    </div>
+    <div class="settings-card">
+      <div class="settings-card-head settings-card-head-row"><div><h3>我的反馈记录</h3><p>查看处理状态与官方回复</p></div><div class="settings-inline-actions"><button class="btn ghost small" data-action="site-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="open-notifications">${ICON('comment')}<span>通知中心${unread ? ` (${unread})` : ''}</span></button></div></div>
+      ${st.error ? `<div class="settings-error">${esc(st.error)}</div>` : ''}
+      ${rows || '<div class="settings-empty">还没有提交过反馈。遇到问题或有新想法，欢迎随时告诉我们。</div>'}
+    </div>`;
+  }
+
+  function settingsAboutHtml() {
+    return `<div class="settings-card about-settings-card">
+      <div class="about-brand-row"><img src="../../assets/icon.png" alt="" /><div><div class="about-title">红果短剧桌面版</div><div class="about-version">v${esc(state.appInfo.version || '1.0.0')} · Electron 原生桌面客户端</div></div></div>
+      <p class="about-p">自绘界面 + 原生数据层的非官方桌面客户端，不加载官网页面。支持沉浸刷剧、完整分集、云端收藏与观看进度同步、弹幕评论、离线下载、多线程预取、自动更新、通知铃铛与一键反馈。接口与内容版权归平台所有，仅供个人学习研究使用。</p>
+      <div class="about-grid">
+        <div><small>配置目录</small><code>${esc(state.appInfo.dataDir || '')}</code></div>
+        <div><small>运行平台</small><span>${esc(state.appInfo.platform || 'win32')}</span></div>
+        <div><small>官网与后台</small><span>hg.miyuku.dpdns.org</span></div>
+        <div><small>更新来源</small><span>GitHub Release + 官网接口 + 国内镜像测速</span></div>
+      </div>
+      <div class="settings-inline-actions"><button class="btn ghost small" data-action="update-check">${ICON('refresh')}<span>检查更新</span></button><button class="btn ghost small" data-action="open-datadir">${ICON('folder')}<span>打开数据目录</span></button></div>
+    </div>`;
+  }
+
+  function renderSettings() {
+    if (!state.settingsDraft) state.settingsDraft = { ...state.settings };
+    const s = state.settingsDraft;
+    const sec = SETTINGS_SECTIONS.some((x) => x.key === state.settingsSection) ? state.settingsSection : 'playback';
+    state.settingsSection = sec;
+    const panelMap = {
+      playback: settingsPlaybackHtml,
+      appearance: settingsAppearanceHtml,
+      danmaku: settingsDanmakuHtml,
+      storage: settingsStorageHtml,
+      startup: settingsStartupHtml,
+      update: settingsUpdateHtml,
+      feedback: settingsFeedbackHtml,
+      about: settingsAboutHtml,
+    };
+    const active = SETTINGS_SECTIONS.find((x) => x.key === sec);
+    els.playerView.classList.add('hidden');
+    if (els.shortsView) els.shortsView.classList.add('hidden');
+    els.view.classList.remove('hidden');
+    els.view.innerHTML = `<div class="settings-page">
+      <div class="settings-page-head">
+        <div class="settings-head-left"><button class="icon-btn settings-back" data-action="settings-back" title="返回">${ICON('back')}</button><div><h1>设置</h1><p>按类型管理播放、界面、更新与客户端服务</p></div></div>
+        <div class="settings-head-actions"><button class="btn ghost" data-action="settings-back">返回</button><button class="btn primary" data-action="settings-save">${ICON('check')}<span>保存设置</span></button></div>
+      </div>
+      <div class="settings-layout">
+        <nav class="settings-nav">
+          ${SETTINGS_SECTIONS.map((x) => `<button class="settings-nav-item ${x.key === sec ? 'active' : ''}" data-action="settings-section" data-section="${x.key}">
+            <span class="settings-nav-ico">${ICON(x.icon)}</span><span class="settings-nav-text"><b>${x.label}</b><small>${x.desc}</small></span></button>`).join('')}
+          <div class="settings-nav-tip">设置修改后点击右上角「保存设置」生效</div>
+        </nav>
+        <section class="settings-panel">
+          <div class="settings-panel-head"><h2>${active.label}</h2><p>${active.desc}</p></div>
+          <div class="settings-panel-body">${panelMap[sec](s)}</div>
+        </section>
       </div>
     </div>`;
+    injectIcons(els.view);
+    const range = $('#set-danmaku-opacity');
+    if (range) {
+      range.addEventListener('input', () => {
+        const val = $('#set-danmaku-opacity-val');
+        if (val) val.textContent = Math.round(Number(range.value) || 92) + '%';
+      });
+    }
+    if (sec === 'update') setTimeout(() => refreshUpdateBlock(), 0);
+    els.view.scrollTop = 0;
+  }
+
+  function siteFeedbackSignature(st) {
+    const x = st || {};
+    return JSON.stringify({ f: x.feedbacks || [], u: x.unread || 0, d: x.deviceId || '', e: x.error || '', v: x.version || '' });
+  }
+
+  async function loadSiteFeedback(refresh) {
+    if (!window.hongguo.site) return;
+    const before = siteFeedbackSignature(state.site);
+    let next;
+    try {
+      const data = await window.hongguo.site.feedbackList(refresh !== false);
+      next = { ...state.site, ...(data || {}), error: '' };
+    } catch (e) {
+      next = { ...state.site, error: (e && e.message) || '加载反馈记录失败' };
+    }
+    const prevDevice = (state.site && state.site.deviceId) || '';
+    state.site = next;
+    const changed = siteFeedbackSignature(next) !== before || (next.deviceId || '') !== prevDevice;
+    if (!changed) return;
+    if (state.page !== 'settings' || state.settingsSection !== 'feedback') return;
+    // 用户正在填写反馈时不打断输入；仅同步数据，提交或切换后再重绘
+    const typing = ['#fb-content', '#fb-title', '#fb-contact'].some((sel) => {
+      const el = $(sel);
+      return el && (el.matches(':focus') || String(el.value || '').trim().length > 0);
+    });
+    if (typing) return;
+    collectSettingsForm();
+    renderSettings();
+  }
+
+  async function submitSiteFeedback() {
+    if (!window.hongguo.site) { showToast('当前环境不支持反馈功能', 'error'); return; }
+    const typeEl = $('#fb-type');
+    const contentEl = $('#fb-content');
+    const content = contentEl ? contentEl.value.trim() : '';
+    if (content.length < 2) { showToast('请填写至少 2 个字的反馈内容', 'info'); return; }
+    try {
+      const res = await window.hongguo.site.submitFeedback({
+        type: typeEl ? typeEl.value : 'suggestion',
+        title: ($('#fb-title') && $('#fb-title').value.trim()) || '',
+        content,
+        contact: ($('#fb-contact') && $('#fb-contact').value.trim()) || '',
+      });
+      showToast((res && res.message) || '反馈已提交，感谢你的建议', 'success');
+      collectSettingsForm();
+      await refreshSiteNotifications(true);
+      await loadSiteFeedback(true);
+    } catch (e) {
+      showToast('反馈提交失败：' + ((e && e.message) || '请检查网络后重试'), 'error');
+    }
+  }
+
+  async function refreshSiteNotifications(silent) {
+    if (!window.hongguo.site) return;
+    try {
+      const data = await window.hongguo.site.notifications(!!silent);
+      state.site = { ...state.site, ...(data || {}) };
+      updateBellUI();
+      if (state.notificationOpen) renderNotificationPanel();
+    } catch (e) {
+      if (!silent) showToast('刷新通知失败：' + ((e && e.message) || '网络异常'), 'error');
+    }
+  }
+
+  function updateBellUI() {
+    const badge = $('#notif-badge');
+    const btn = $('#notif-btn');
+    const n = Number(state.site.unread) || 0;
+    if (badge) {
+      badge.textContent = n > 99 ? '99+' : String(n);
+      badge.classList.toggle('hidden', n <= 0);
+    }
+    if (btn) btn.classList.toggle('has-unread', n > 0);
+  }
+
+  function openNotificationPanel() {
+    const root = $('#modal-root');
+    state.notificationOpen = true;
+    renderNotificationPanel();
+    if (window.hongguo.site) refreshSiteNotifications(false);
+  }
+
+  function renderNotificationPanel() {
+    const root = $('#modal-root');
+    if (!root || !state.notificationOpen) return;
+    const items = Array.isArray(state.site.items) ? state.site.items : [];
+    const typeLabel = { system: '系统', update: '更新', activity: '活动', maintenance: '维护', feedback_reply: '反馈回复' };
+    root.innerHTML = `<div class="notif-mask" data-action="notif-close"></div>
+      <aside class="notif-panel" role="dialog" aria-label="通知中心">
+        <div class="notif-head"><div><h2>通知中心</h2><p>系统公告、版本更新与反馈回复</p></div><button class="icon-btn" data-action="notif-close" title="关闭">${ICON('close')}</button></div>
+        <div class="notif-toolbar"><span>未读 <b>${Number(state.site.unread) || 0}</b> 条</span><div><button class="btn ghost small" data-action="notif-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="notif-read-all">全部已读</button></div></div>
+        <div class="notif-list">${items.length ? items.map((n) => `<div class="notif-item ${n.read_at ? '' : 'unread'}" data-action="notif-read" data-id="${n.id}">
+          <div class="notif-item-head"><span class="notif-type ${esc(n.type || 'system')}">${typeLabel[n.type] || '通知'}</span><strong>${esc(n.title)}</strong>${n.read_at ? '' : '<i class="notif-dot"></i>'}</div>
+          <div class="notif-item-body">${esc(n.content)}</div>
+          <div class="notif-item-foot"><span>${esc((n.created_at || '').replace('T', ' ').slice(0, 16))}</span>${n.type === 'feedback_reply' ? '<span class="notif-reply-flag">反馈回复</span>' : ''}</div>
+        </div>`).join('') : '<div class="notif-empty">暂时没有通知</div>'}</div>
+        <div class="notif-foot"><span>设备 ${esc((state.site.deviceId || '').slice(0, 14))}…</span><button class="btn ghost small" data-action="notif-open-feedback">提交反馈</button></div>
+      </aside>`;
     injectIcons(root);
+  }
+
+  function closeNotificationPanel() {
+    state.notificationOpen = false;
+    const root = $('#modal-root');
+    if (root) root.innerHTML = '';
+  }
+
+  async function handleNotificationAction(action, el) {
+    if (action === 'notif-close') { closeNotificationPanel(); return true; }
+    if (action === 'notif-refresh') { await refreshSiteNotifications(false); return true; }
+    if (action === 'notif-read-all') {
+      try { await window.hongguo.site.markRead(0); await refreshSiteNotifications(true); showToast('已全部标记为已读', 'success'); } catch (e) { showToast(e.message, 'error'); }
+      return true;
+    }
+    if (action === 'notif-read') {
+      const id = Number(el.dataset.id) || 0;
+      try { await window.hongguo.site.markRead(id); await refreshSiteNotifications(true); } catch (_) {}
+      return true;
+    }
+    if (action === 'notif-open-feedback') { closeNotificationPanel(); openSettings('feedback'); return true; }
+    return false;
   }
 
   function closeModal() {
@@ -5673,7 +5948,8 @@
         window.hongguo.auth.cancelLogin().catch(() => {});
       } catch (_) {}
     }
-    $('#modal-root').innerHTML = '';
+    if (!state.notificationOpen) $('#modal-root').innerHTML = '';
+    state.notificationOpen = false;
     state.modalConfirm = null;
   }
 
@@ -5693,47 +5969,62 @@
     injectIcons(root);
   }
 
-  async function saveSettingsFromModal() {
-    const def = $('#set-definition').value;
-    const autoNext = $('#set-autonext').checked;
-    const preloadNext = $('#set-preload').checked;
-    const danmaku = $('#set-danmaku').checked;
-    const danmakuSize = $('#set-danmaku-size').value;
-    const danmakuDensity = $('#set-danmaku-density').value;
-    const danmakuOpacity = Math.max(0.3, Math.min(1, Number($('#set-danmaku-opacity').value) / 100));
-    const theme = $('#set-theme').value;
-    const playbackRate = Math.min(3, Math.max(0.5, Number($('#set-rate').value) || 1));
-    const ffmpegPath = $('#set-ffmpeg').value.trim();
-    const closeActionEl = $('#set-close-action');
-    const autoUpdateEl = $('#set-autoupdate');
-    const autoDownloadEl = $('#set-autodownload');
-    const closeAction = closeActionEl && closeActionEl.value === 'exit' ? 'exit' : 'tray';
-    const autoUpdate = autoUpdateEl ? !!autoUpdateEl.checked : true;
-    const autoDownloadUpdate = autoDownloadEl ? !!autoDownloadEl.checked : true;
-    try {
-      state.settings = await window.hongguo.settings.set({
-        definition: def,
-        autoNext,
-        preloadNext,
-        danmaku,
-        danmakuSize,
-        danmakuDensity,
-        danmakuOpacity,
-        theme,
-        playbackRate,
-        ffmpegPath,
-        closeAction,
-        autoUpdate,
-        autoDownloadUpdate,
-      });
-      applyTheme();
-      if (state.danmakuLayer && state.danmakuLayer.setConfig) state.danmakuLayer.setConfig({ size: danmakuSize, density: danmakuDensity, opacity: danmakuOpacity });
-      if (state.player) setPlaybackRate(playbackRate, false);
-      closeModal();
-      showToast('设置已保存', 'success');
-    } catch (e) {
-      showToast('保存失败: ' + e.message, 'error');
+  async function handleSettingsUtilityAction(action) {
+    if (action === 'settings-save') { await saveSettingsPage(); return true; }
+    if (action === 'update-check') {
+      try {
+        const st = await window.hongguo.update.check({ silent: false, autoDownload: state.settings.autoDownloadUpdate !== false });
+        if (st) applyUpdateStatus(st);
+        if (st && st.phase === 'latest') showToast('当前已是最新版本', 'success');
+        else if (st && st.phase === 'available') showToast(`发现新版本 v${st.latestVersion || ''}`, 'info');
+        else if (st && st.phase === 'error') showToast('检查更新失败：' + (st.error || '请稍后重试'), 'error');
+      } catch (err) {
+        showToast('检查更新失败：' + ((err && err.message) || '请稍后重试'), 'error');
+      }
+      return true;
     }
+    if (action === 'update-download') {
+      try {
+        const st = await window.hongguo.update.download();
+        if (st) applyUpdateStatus(st);
+        if (st && st.phase === 'error') showToast('下载更新失败：' + (st.error || ''), 'error');
+      } catch (err) {
+        showToast('下载更新失败：' + ((err && err.message) || '请稍后重试'), 'error');
+      }
+      return true;
+    }
+    if (action === 'update-apply') {
+      confirmDialog({
+        title: '重启并更新',
+        text: '应用将退出，更新脚本会等待进程结束后仅替换有变化的文件并自动重新启动，更新临时目录会自动清理。未保存的播放进度会保留在本地。',
+        confirmText: '立即重启更新',
+        onConfirm: async () => {
+          await window.hongguo.update.apply();
+        },
+      });
+      return true;
+    }
+    if (action === 'site-repair') {
+      confirmDialog({
+        title: '从服务器获取修复包',
+        text: '将从官网服务器下载最新安装包，在程序目录的临时文件夹内解压、校验并替换文件，完成后自动清理并重启客户端。是否继续？',
+        confirmText: '开始下载修复',
+        onConfirm: async () => {
+          showToast('正在从服务器获取修复包，请稍候…', 'info');
+          try {
+            await window.hongguo.site.repair();
+          } catch (err) {
+            showToast('获取修复包失败：' + ((err && err.message) || '请稍后重试'), 'error');
+          }
+        },
+      });
+      return true;
+    }
+    if (action === 'open-datadir') {
+      try { await window.hongguo.app.openDataDir(); } catch (err) { showToast(err.message, 'error'); }
+      return true;
+    }
+    return false;
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -5754,14 +6045,16 @@
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
       if (btn.dataset.action === 'account-me') navigateRoot('me');
-      else if (btn.dataset.action === 'settings') openSettings();
+      else if (btn.dataset.action === 'settings') openSettings('playback');
       else if (btn.dataset.action === 'auth-login') doLogin();
       else if (btn.dataset.action === 'auth-logout') doLogout();
     });
 
     // 标题栏 / 窗口按钮
     const updatePill = $('#update-pill');
-    if (updatePill) updatePill.addEventListener('click', () => openSettings());
+    if (updatePill) updatePill.addEventListener('click', () => openSettings('update'));
+    const notifBtn = $('#notif-btn');
+    if (notifBtn) notifBtn.addEventListener('click', () => openNotificationPanel());
     $('#win-min').addEventListener('click', () => window.hongguo.win.minimize());
     $('#win-max').addEventListener('click', () => window.hongguo.win.maximizeToggle());
     $('#win-close').addEventListener('click', () => window.hongguo.win.close());
@@ -5976,6 +6269,17 @@
       const el = e.target.closest('[data-action]');
       if (!el) return;
       const action = el.dataset.action;
+      if (action === 'settings-section') {
+        collectSettingsForm();
+        state.settingsSection = el.dataset.section || 'playback';
+        renderSettings();
+        return;
+      }
+      if (action === 'settings-back') { navigateRoot('home'); return; }
+      if (action === 'feedback-submit') { await submitSiteFeedback(); return; }
+      if (action === 'site-refresh') { state.site.error = ''; await loadSiteFeedback(true); return; }
+      if (action === 'open-notifications') { openNotificationPanel(); return; }
+      if (await handleSettingsUtilityAction(action)) return;
       if (action === 'retry') {
         renderPage();
       } else if (action === 'open-creator') {
@@ -6108,7 +6412,7 @@
         else if (snap) showToast('账号数据已同步', 'success');
         rerenderAccountViews();
       } else if (action === 'settings') {
-        openSettings();
+        openSettings('playback');
       } else if (action === 'auth-login') {
         await doLogin();
         if (state.page === 'me') renderMe();
@@ -6293,6 +6597,7 @@
       const el = e.target.closest('[data-action]');
       if (!el) return;
       const action = el.dataset.action;
+      if (state.notificationOpen) { if (await handleNotificationAction(action, el)) return; }
       if (action === 'modal-mask' && e.target === el) return closeModal();
       if (action === 'modal-close' || action === 'login-close') return closeModal();
       if (action === 'login-tab') {
@@ -6318,48 +6623,7 @@
       }
       if (action === 'login-send-code') return loginSendCode();
       if (action === 'login-submit') return loginSubmit();
-      if (action === 'settings-save') return saveSettingsFromModal();
-      if (action === 'update-check') {
-        try {
-          const st = await window.hongguo.update.check({ silent: false, autoDownload: state.settings.autoDownloadUpdate !== false });
-          if (st) applyUpdateStatus(st);
-          if (st && st.phase === 'latest') showToast('当前已是最新版本', 'success');
-          else if (st && st.phase === 'available') showToast(`发现新版本 v${st.latestVersion || ''}`, 'info');
-          else if (st && st.phase === 'error') showToast('检查更新失败：' + (st.error || '请稍后重试'), 'error');
-        } catch (err) {
-          showToast('检查更新失败：' + ((err && err.message) || '请稍后重试'), 'error');
-        }
-        return;
-      }
-      if (action === 'update-download') {
-        try {
-          const st = await window.hongguo.update.download();
-          if (st) applyUpdateStatus(st);
-          if (st && st.phase === 'error') showToast('下载更新失败：' + (st.error || ''), 'error');
-        } catch (err) {
-          showToast('下载更新失败：' + ((err && err.message) || '请稍后重试'), 'error');
-        }
-        return;
-      }
-      if (action === 'update-apply') {
-        confirmDialog({
-          title: '重启并更新',
-          text: '应用将退出，更新脚本会等待进程结束后仅替换有变化的文件并自动重新启动。未保存的播放进度会保留在本地。',
-          confirmText: '立即重启更新',
-          onConfirm: async () => {
-            const st = await window.hongguo.update.apply();
-            if (st) applyUpdateStatus(st);
-          },
-        });
-        return;
-      }
-      if (action === 'open-datadir') {
-        try {
-          await window.hongguo.app.openDataDir();
-        } catch (err) {
-          showToast(err.message, 'error');
-        }
-      }
+      if (action === 'update-check' || action === 'update-download' || action === 'update-apply' || action === 'open-datadir' || action === 'site-repair') { await handleSettingsUtilityAction(action); return; }
       if (action === 'modal-confirm') {
         const fn = state.modalConfirm;
         state.modalConfirm = null;
@@ -6509,6 +6773,21 @@
     try {
       if (window.hongguo.update && window.hongguo.update.onStatus) {
         window.hongguo.update.onStatus((st) => applyUpdateStatus(st));
+      }
+    } catch (_) {}
+    try {
+      if (window.hongguo.site) {
+        window.hongguo.site.onUpdate((payload) => {
+          state.site = { ...state.site, ...(payload || {}) };
+          updateBellUI();
+          if (state.notificationOpen) renderNotificationPanel();
+          if (state.page === 'settings' && state.settingsSection === 'feedback' && !$('#fb-content')?.matches(':focus')) renderSettings();
+        });
+        window.hongguo.site.info().then((info) => {
+          state.site = { ...state.site, ...(info || {}) };
+          updateBellUI();
+          refreshSiteNotifications(true);
+        }).catch(() => {});
       }
     } catch (_) {}
 
