@@ -43,8 +43,8 @@
     return String(n);
   }
 
-  function resolveTheme() {
-    const t = (state.settings && state.settings.theme) || 'dark';
+  function resolveTheme(themeOverride) {
+    const t = themeOverride || state.themePreview || (state.settings && state.settings.theme) || 'dark';
     if (t === 'system') {
       try {
         return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'warm';
@@ -55,10 +55,16 @@
     return ['dark', 'warm', 'card'].includes(t) ? t : 'dark';
   }
 
-  function applyTheme() {
-    const resolved = resolveTheme();
+  function applyTheme(themeOverride) {
+    const resolved = resolveTheme(themeOverride);
     document.body.dataset.theme = resolved;
-    document.body.dataset.themeSetting = (state.settings && state.settings.theme) || 'dark';
+    document.body.dataset.themeSetting = themeOverride || state.themePreview || (state.settings && state.settings.theme) || 'dark';
+  }
+
+  function clearThemePreview() {
+    if (!state.themePreview) return;
+    state.themePreview = null;
+    applyTheme();
   }
 
   function dateKeyLocal(d) {
@@ -301,6 +307,7 @@
     },
     settingsSection: 'playback',
     settingsDraft: null,
+    themePreview: null,
     site: { deviceId: '', deviceInfo: null, unread: 0, items: [], feedbacks: [], loading: false, error: '' },
     siteDetail: null as any,
     appInfo: { version: '1.0.0', dataDir: '', platform: '' },
@@ -583,6 +590,7 @@
   }
 
   function navigate(name, params = {}, { push = true } = {}) {
+    if (state.page === 'settings' && name !== 'settings') clearThemePreview();
     if (state.page === 'player' && name !== 'player') leavePlayer();
     if (state.page === 'shorts' && name !== 'shorts') leaveShorts();
     if (push && state.page && state.page !== name) {
@@ -595,6 +603,7 @@
   }
 
   function navigateRoot(name) {
+    if (state.page === 'settings' && name !== 'settings') clearThemePreview();
     if (state.page === 'player') leavePlayer();
     if (state.page === 'shorts' && name !== 'shorts') leaveShorts();
     state.stack = [];
@@ -606,6 +615,7 @@
 
   function goBack() {
     const prev = state.stack.pop();
+    if (state.page === 'settings') clearThemePreview();
     if (state.page === 'player') leavePlayer();
     if (state.page === 'shorts' && (!prev || prev.name !== 'shorts')) leaveShorts();
     if (prev) {
@@ -986,19 +996,31 @@
         <div class="short-center-play">${ICON('play')}</div>
         <div class="short-badge">${esc(badgeText)}</div>
         <div class="short-info">
-          <button class="short-creator" type="button" data-action="short-creator" data-series-id="${esc(item.series_id)}" data-user-id="${esc(userId)}">
-            <span class="short-avatar">${shortsAvatarHTML(creator)}</span>
-            <span class="short-creator-text">
-              <span class="short-creator-name">${esc(creatorName)}</span>
-              <span class="short-creator-role">${esc(creatorRole)} · 点击看主页</span>
-            </span>
-          </button>
-          <h2 class="short-title">${esc(item.name)}</h2>
-          <div class="short-meta">${esc(meta || '红果短剧')}</div>
-          ${item.intro ? `<p class="short-intro">${esc(String(item.intro).slice(0, 92))}</p>` : ''}
-          <div class="short-cta-row">
-            <button class="short-cta ghost" type="button" data-action="short-detail" data-series-id="${esc(item.series_id)}">${ICON('film')}<span>选集 / 详情</span></button>
-            <button class="short-cta primary" type="button" data-action="short-play-full" data-series-id="${esc(item.series_id)}">${ICON('play')}<span>全集播放</span></button>
+          <div class="short-drama-dock">
+            <button class="short-drama-cover" type="button" data-action="short-detail" data-series-id="${esc(item.series_id)}" title="查看剧集主页" aria-label="查看《${esc(item.name)}》主页">
+              ${item.cover ? `<img src="${esc(imgUrl(item.cover))}" alt="" loading="lazy" draggable="false" />` : `<span class="short-drama-cover-ph">${ICON('film')}</span>`}
+            </button>
+            <div class="short-drama-copy" data-action="short-detail" data-series-id="${esc(item.series_id)}" title="查看剧集主页">
+              <div class="short-drama-title-row">
+                <button class="short-title" type="button" data-action="short-detail" data-series-id="${esc(item.series_id)}">${esc(item.name)}</button>
+                <span class="short-drama-arrow" aria-hidden="true">›</span>
+              </div>
+              <div class="short-meta">${esc(meta || '红果短剧')}</div>
+              ${item.intro ? `<p class="short-intro">${esc(String(item.intro).slice(0, 92))}</p>` : ''}
+            </div>
+          </div>
+          <div class="short-info-foot">
+            <button class="short-creator" type="button" data-action="short-creator" data-series-id="${esc(item.series_id)}" data-user-id="${esc(userId)}">
+              <span class="short-avatar">${shortsAvatarHTML(creator)}</span>
+              <span class="short-creator-text">
+                <span class="short-creator-name">${esc(creatorName)}</span>
+                <span class="short-creator-role">${esc(creatorRole)} · 点击看主页</span>
+              </span>
+            </button>
+            <div class="short-cta-row">
+              <button class="short-cta ghost" type="button" data-action="short-detail" data-series-id="${esc(item.series_id)}">${ICON('film')}<span>选集 / 详情</span></button>
+              <button class="short-cta primary" type="button" data-action="short-play-full" data-series-id="${esc(item.series_id)}">${ICON('play')}<span>全集播放</span></button>
+            </div>
           </div>
         </div>
         <div class="short-side">
@@ -3122,6 +3144,11 @@
         return;
       }
       const idx = Math.max(0, Math.min(epIndex, episodes.items.length - 1));
+      const freeCount = freeCountFor(detail.series, episodes.items);
+      if (!episodes.items[idx].item_id || (idx + 1 > freeCount && !startTime)) {
+        showRestrictedToast(idx + 1, freeCount, !episodes.items[idx].item_id);
+        return;
+      }
       await openPlayer({
         series: detail.series,
         episodes: episodes.items,
@@ -3281,7 +3308,7 @@
       }
       const record = pickLatestResumeRecord(sid);
       if (!record) {
-        navigate('detail', { seriesId: sid });
+        await openCardSeries(sid, 0, 0);
         return;
       }
       await playHistoryEntry(sid, record);
@@ -4653,6 +4680,20 @@
     $('#btn-episodes').addEventListener('click', () => togglePlayerSidePanel());
     $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
     $('#player-back').addEventListener('click', goBack);
+    const dramaDock = $('#player-drama-dock');
+    if (dramaDock) {
+      dramaDock.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openPlayerSeriesDetail();
+      });
+      dramaDock.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          openPlayerSeriesDetail();
+        }
+      });
+    }
     els.playerLoading.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-player-action="retry"]');
       if (!btn || !state.player) return;
@@ -4866,13 +4907,51 @@
     }, 400);
   }
 
+  function openPlayerSeriesDetail() {
+    const p = state.player;
+    if (!p || !p.series) return;
+    const sid = String(p.series.series_id || (state.params && state.params.seriesId) || '');
+    if (!sid) return;
+    leavePlayer();
+    navigate('detail', { seriesId: sid });
+  }
+
   function populatePlayerHeader() {
     const p = state.player;
     if (!p) return;
     const ep = p.episodes[p.index];
-    els.playerSeriesName.textContent = p.series.name;
+    const series = p.series || {};
+    const totalEps = Number(series.episode_cnt) || p.episodes.length;
+    els.playerSeriesName.textContent = series.name || '红果短剧';
     els.playerEpisodeName.textContent = `第 ${p.index + 1} 集 / 共 ${p.episodes.length} 集${ep && ep.summary ? ' · ' + ep.summary.slice(0, 40) : ''}`;
-    document.title = `${p.series.name} 第 ${p.index + 1} 集 - 红果短剧桌面版`;
+    const coverEl = $('#player-drama-cover');
+    if (coverEl) {
+      coverEl.innerHTML = series.cover
+        ? `<img src="${esc(imgUrl(series.cover))}" alt="" loading="lazy" draggable="false" />`
+        : `<span class="pdd-cover-ph">${ICON('film')}</span>`;
+    }
+    const metaEl = $('#player-drama-meta');
+    if (metaEl) {
+      const tags = (Array.isArray(series.tags) ? series.tags : [])
+        .map((t) => String(typeof t === 'string' ? t : (t && (t.name || t.tag_name)) || '').trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      const parts = [...tags, `全 ${totalEps} 集`];
+      metaEl.textContent = parts.join(' · ');
+    }
+    const introEl = $('#player-drama-intro');
+    if (introEl) {
+      const intro = String(series.intro || '').trim();
+      introEl.textContent = intro;
+      introEl.classList.toggle('hidden', !intro);
+    }
+    const dockEl = $('#player-drama-dock');
+    if (dockEl) {
+      const label = `查看《${series.name || '剧集'}》主页`;
+      dockEl.setAttribute('aria-label', label);
+      dockEl.title = label;
+    }
+    document.title = `${series.name || '红果短剧'} 第 ${p.index + 1} 集 - 红果短剧桌面版`;
   }
 
   function applyDanmakuVisibility() {
@@ -5641,6 +5720,7 @@
     try {
       state.settings = await window.hongguo.settings.set(patch);
       state.settingsDraft = { ...state.settings };
+      state.themePreview = null;
       applyTheme();
       if (state.danmakuLayer && state.danmakuLayer.setConfig) {
         state.danmakuLayer.setConfig({ size: state.settings.danmakuSize, density: state.settings.danmakuDensity, opacity: state.settings.danmakuOpacity });
@@ -5853,6 +5933,14 @@
       range.addEventListener('input', () => {
         const val = $('#set-danmaku-opacity-val');
         if (val) val.textContent = Math.round(Number(range.value) || 92) + '%';
+      });
+    }
+    const themeSelect = $('#set-theme');
+    if (themeSelect) {
+      themeSelect.addEventListener('change', () => {
+        collectSettingsForm();
+        state.themePreview = themeSelect.value;
+        applyTheme();
       });
     }
     const channelSelect = $('#set-update-channel');
@@ -7082,7 +7170,7 @@
       applyTheme();
       try {
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
-        if (mq && mq.addEventListener) mq.addEventListener('change', applyTheme);
+        if (mq && mq.addEventListener) mq.addEventListener('change', () => applyTheme());
       } catch (_) {}
       els.selDef.value = state.settings.definition || '720p';
       const footNote = $('.foot-note');

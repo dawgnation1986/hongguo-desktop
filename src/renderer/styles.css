@@ -5665,7 +5665,7 @@ body[data-theme="card"] .me-recent-bar {
 }
 
 .view {
-  background: #0c0c0f;
+  background: var(--bg);
 }
 
 .page-wrap {
@@ -7469,4 +7469,978 @@ body[data-theme="card"] .me-recent-bar {
 @media (max-width: 640px) {
   .site-detail-modal { width: calc(100vw - 24px); max-height: 88vh; }
   .site-detail-head, .site-detail-body, .site-detail-foot { padding-left: 16px; padding-right: 16px; }
+}
+
+/* ========================================================================
+   v1.11.2 播放页剧集信息控件 + 浅色主题显示修复
+   ======================================================================== */
+
+/* 播放器左上角剧集信息控件：封面 / 剧名 / 标签集数 / 简介，点击进入剧集主页 */
+.player-drama-dock {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  max-width: 620px;
+  padding: 9px 14px 9px 9px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 13, 18, 0.58);
+  color: #fff;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.player-drama-dock:hover {
+  background: rgba(20, 22, 30, 0.74);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.player-drama-dock:focus-visible {
+  outline: 2px solid rgba(255, 110, 90, 0.75);
+  outline-offset: 2px;
+}
+
+.pdd-cover {
+  width: 56px;
+  height: 78px;
+  flex: 0 0 56px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #2a1c24, #1c1e27);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.pdd-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pdd-cover-ph {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.pdd-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+}
+
+.pdd-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.player-drama-dock .pdd-title {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1.35;
+}
+
+.pdd-arrow {
+  flex-shrink: 0;
+  margin-top: -2px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 20px;
+  line-height: 1;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.player-drama-dock:hover .pdd-arrow {
+  color: #fff;
+  transform: translateX(2px);
+}
+
+.pdd-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-drama-dock .pdd-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.68);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-drama-dock .pdd-episode {
+  margin-top: 1px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+/* 选集侧栏展开时顶部控件让出侧栏宽度，避免信息控件与侧栏重叠 */
+.player-view.side-open .player-topbar {
+  right: 336px;
+}
+
+@media (max-width: 1280px) {
+  .player-view.side-open .player-topbar {
+    right: 300px;
+  }
+}
+
+@media (max-width: 980px) {
+  .player-drama-dock .pdd-intro {
+    display: none;
+  }
+  .pdd-cover {
+    width: 46px;
+    height: 64px;
+    flex-basis: 46px;
+  }
+}
+
+/* 沉浸刷剧底部剧集信息控件 */
+.short-drama-dock {
+  display: flex;
+  align-items: flex-end;
+  gap: 13px;
+  width: 100%;
+  max-width: 640px;
+  padding: 10px 14px 10px 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(90deg, rgba(10, 11, 16, 0.68), rgba(10, 11, 16, 0.42));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
+}
+
+.short-drama-cover {
+  width: 62px;
+  height: 86px;
+  flex: 0 0 62px;
+  padding: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(135deg, #3a2028, #1c1e27);
+  color: rgba(255, 255, 255, 0.8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.short-drama-cover:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.short-drama-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.short-drama-cover-ph {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+}
+
+.short-drama-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.short-drama-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.short-info .short-title {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: #fff;
+  font-family: inherit;
+  font-size: clamp(22px, 2.5vw, 31px);
+  font-weight: 800;
+  line-height: 1.22;
+  text-align: left;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.short-info .short-title:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.short-drama-arrow {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 24px;
+  line-height: 1;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.short-drama-copy:hover .short-drama-arrow {
+  color: #fff;
+  transform: translateX(3px);
+}
+
+.short-drama-dock .short-meta {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  letter-spacing: 0.2px;
+}
+
+.short-drama-dock .short-intro {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.72);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 520px;
+}
+
+.short-info-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.short-info-foot .short-cta-row {
+  margin-top: 0;
+}
+
+.short-info-foot .short-cta {
+  height: 38px;
+  padding: 0 15px;
+  font-size: 12.5px;
+  border-radius: 10px;
+}
+
+.short-info-foot .short-creator {
+  height: 38px;
+  padding: 0 11px 0 4px;
+}
+
+.short-info-foot .short-avatar {
+  width: 30px;
+  height: 30px;
+}
+
+/* ---------- 浅色主题统一修复（暖白精修 / 内容卡片） ---------- */
+:is(body[data-theme="warm"], body[data-theme="card"]) .view {
+  background: var(--bg);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .sidebar {
+  border-right-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .titlebar {
+  border-bottom-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .nav-item {
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .nav-item:hover {
+  background: rgba(30, 35, 45, 0.06);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .nav-item.active {
+  background: rgba(255, 46, 77, 0.1);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .nav-item.active::before {
+  background: var(--accent);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .brand-title {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .win-btn:hover,
+:is(body[data-theme="warm"], body[data-theme="card"]) .icon-btn:hover {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .btn.ghost {
+  background: rgba(30, 35, 45, 0.055);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .btn.ghost:hover {
+  background: rgba(30, 35, 45, 0.1);
+  border-color: var(--line-strong);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .btn.subtle {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .btn.subtle:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .pill:hover {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .pill:not(.active) {
+  background: rgba(30, 35, 45, 0.055);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .home-tabs .pill,
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-tabs .pill {
+  background: transparent;
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .home-tabs .pill.active {
+  background: rgba(30, 35, 45, 0.08);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-tabs .pill:hover {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-tabs .pill.active {
+  background: transparent;
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .chip {
+  background: rgba(30, 35, 45, 0.06);
+  border-color: var(--line);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .chip.strong {
+  background: rgba(255, 77, 79, 0.12);
+  color: #d93a4d;
+  border-color: rgba(255, 77, 79, 0.25);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .titlebar-search {
+  background: rgba(30, 35, 45, 0.055);
+  border-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .titlebar-search:focus-within {
+  background: rgba(30, 35, 45, 0.075);
+  border-color: rgba(255, 86, 78, 0.55);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .ts-input::placeholder {
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .ts-clear {
+  background: rgba(30, 35, 45, 0.1);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .ts-clear:hover {
+  background: rgba(30, 35, 45, 0.16);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .search-dropdown {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .sd-item:hover,
+:is(body[data-theme="warm"], body[data-theme="card"]) .sd-item.active {
+  background: rgba(30, 35, 45, 0.06);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .card-cover {
+  background: var(--panel-2);
+  box-shadow: 0 8px 22px rgba(30, 42, 62, 0.1);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .card-title {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .continue-card,
+:is(body[data-theme="warm"], body[data-theme="card"]) .history-card,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-acc-card,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-panel,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-hero,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-login-card {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-hero.guest {
+  background: var(--panel);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .continue-card:hover,
+:is(body[data-theme="warm"], body[data-theme="card"]) .history-card:hover,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-acc-card:hover {
+  background: var(--panel-2);
+  border-color: var(--line-strong);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .cc-title,
+:is(body[data-theme="warm"], body[data-theme="card"]) .hc-title {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .hc-progress-text {
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-readonly-tag {
+  background: rgba(30, 35, 45, 0.06);
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .cc-play {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .cc-bar,
+:is(body[data-theme="warm"], body[data-theme="card"]) .hc-bar,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-recent-bar {
+  background: rgba(30, 35, 45, 0.14);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .rank-row:hover {
+  background: var(--panel);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .detail-bg {
+  opacity: 0.22;
+  filter: blur(36px) saturate(1.1) brightness(1.25);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .detail-title {
+  color: var(--text);
+  text-shadow: none;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .detail-intro {
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .meta-pill {
+  background: rgba(30, 35, 45, 0.06);
+  border-color: var(--line);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .detail-tags .chip {
+  background: rgba(30, 35, 45, 0.06);
+  border-color: var(--line);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .ep-btn {
+  background: var(--panel-2);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .ep-btn.locked {
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-avatar {
+  background: var(--accent-grad);
+  border-color: var(--line);
+  color: #fff;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-stat-strip {
+  background: rgba(30, 35, 45, 0.03);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-stat-copy b {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-badge,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-badge.on {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-badge.on {
+  background: rgba(255, 77, 79, 0.1);
+  color: var(--accent);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-handle {
+  color: var(--accent);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-acc-ico {
+  background: rgba(30, 35, 45, 0.055);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-acc-count,
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-acc-title {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-menu-btn {
+  border-bottom-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-menu-btn:hover {
+  background: rgba(30, 35, 45, 0.045);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-menu-ico {
+  color: var(--text-2);
+  background: rgba(30, 35, 45, 0.05);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-recent-card {
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-recent-card:hover {
+  background: rgba(30, 35, 45, 0.08);
+  border-color: var(--line-strong);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-recent-cta {
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-follow-card {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-follow-card:hover {
+  border-color: var(--line-strong);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-follow-avatar {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .me-follow-info b {
+  color: var(--text);
+}
+
+/* 设置页 */
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-back:hover {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-nav-item:hover {
+  background: rgba(30, 35, 45, 0.05);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-nav-item.active {
+  background: rgba(255, 77, 79, 0.1);
+  border-color: rgba(255, 77, 79, 0.28);
+  color: var(--accent);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-nav-ico {
+  background: rgba(30, 35, 45, 0.055);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-nav-item.active .settings-nav-ico {
+  background: var(--accent);
+  color: #fff;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-card .form-row {
+  border-bottom-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-info-card strong {
+  color: #c9412a;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-info-card code {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .fb-device-line code,
+:is(body[data-theme="warm"], body[data-theme="card"]) .fb-history-item .fb-history-more {
+  color: #c9412a;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .fb-history-item:hover {
+  background: rgba(30, 35, 45, 0.05);
+  border-color: rgba(255, 122, 69, 0.5);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .fb-history-reply {
+  background: rgba(255, 122, 69, 0.08);
+  border-color: rgba(255, 122, 69, 0.22);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .fb-history-reply span {
+  color: #b4532a;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .fb-history-reply p {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .pill.open {
+  background: rgba(255, 77, 79, 0.12);
+  color: #cf3346;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .pill.processing {
+  background: rgba(250, 119, 5, 0.14);
+  color: #a85500;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .pill.resolved {
+  background: rgba(34, 160, 90, 0.14);
+  color: #197a49;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .settings-error {
+  color: #c12b36;
+}
+
+/* 通知铃铛 / 抽屉 / 详情弹窗 */
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-btn {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-btn:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-btn.has-unread {
+  color: #c26312;
+  border-color: rgba(255, 122, 69, 0.35);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-panel {
+  background: var(--panel);
+  border-left-color: var(--line-strong);
+  box-shadow: var(--shadow);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-toolbar b,
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-reply-flag {
+  color: #b4532a;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-type {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-type.feedback_reply {
+  background: rgba(250, 119, 5, 0.14);
+  color: #a85500;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-type.update {
+  background: rgba(79, 140, 255, 0.14);
+  color: #2f5fd0;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-item.unread {
+  background: rgba(255, 122, 69, 0.08);
+  border-color: rgba(255, 122, 69, 0.3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-item:hover {
+  background: var(--panel-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .site-detail-modal {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .site-detail-section h3 {
+  color: #b4532a;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .site-detail-section.reply {
+  background: rgba(255, 122, 69, 0.07);
+  border-color: rgba(255, 122, 69, 0.25);
+}
+
+/* 弹窗 / 登录 / Toast */
+:is(body[data-theme="warm"], body[data-theme="card"]) .modal,
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-modal {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-field {
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-field:focus-within {
+  background: var(--bg-elev);
+  border-color: var(--line-strong);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-prefix {
+  color: var(--text-2);
+  border-right-color: var(--line);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-field input {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-field input::placeholder {
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-close:hover {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-tab:hover,
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-tab.active {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-link {
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-link:hover {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-qr-hint {
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-agree {
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-msg.error,
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-qr-error {
+  color: #c12b36;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-msg.info {
+  color: #197a49;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .login-code-btn:disabled {
+  color: var(--text-3);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .path-box,
+:is(body[data-theme="warm"], body[data-theme="card"]) .form-input,
+:is(body[data-theme="warm"], body[data-theme="card"]) .form-select {
+  background: var(--bg-elev);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .about-box {
+  background: rgba(30, 35, 45, 0.035);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .update-progress-bar {
+  background: rgba(30, 35, 45, 0.1);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .toast {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+/* 创作者页顶部为封面蒙层，保持深色蒙层上的白字与半透明按钮 */
+:is(body[data-theme="warm"], body[data-theme="card"]) .creator-topbar .btn.subtle,
+:is(body[data-theme="warm"], body[data-theme="card"]) .creator-actions .btn.ghost {
+  background: rgba(18, 18, 22, 0.46);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+/* 首页头图为深色蒙层区域，浅色主题下保持白字与半透明按钮 */
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero-title {
+  color: #fff;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.55);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero-intro {
+  color: #d2d5de;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero .chip,
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero-tags .chip {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero .chip.strong {
+  background: rgba(255, 77, 79, 0.3);
+  border-color: rgba(255, 120, 88, 0.4);
+  color: #ffd0bd;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero .btn.ghost {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .hero .btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* 播放器右侧选集/剧情/评论面板属于影院式深色区域，浅色主题下仍保持深色底与高对比文字 */
+:is(body[data-theme="warm"], body[data-theme="card"]) .player-side {
+  --bg: #0c0c0e;
+  --bg-elev: #141416;
+  --panel: #17171a;
+  --panel-2: #202024;
+  --line: rgba(255, 255, 255, 0.065);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --text: #f2f2f4;
+  --text-2: #a8a8b0;
+  --text-3: #6f6f78;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .player-side .btn.ghost {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #e9ebf0;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .player-side .btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-main:hover,
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-logout:hover {
+  background: rgba(30, 35, 45, 0.06);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .account-logout:hover {
+  color: var(--text);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-chip {
+  background: rgba(30, 35, 45, 0.07);
+  color: var(--text-2);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-chip.done {
+  background: rgba(36, 160, 92, 0.12);
+  color: #1c7c4a;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-chip.error {
+  background: rgba(220, 56, 66, 0.12);
+  color: #b52a34;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-chip.downloading,
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-chip.muxing,
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-chip.fetching {
+  background: rgba(232, 112, 32, 0.14);
+  color: #a34a00;
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-bar {
+  background: rgba(30, 35, 45, 0.12);
+}
+
+:is(body[data-theme="warm"], body[data-theme="card"]) .dl-msg.err {
+  color: #b52a34;
 }

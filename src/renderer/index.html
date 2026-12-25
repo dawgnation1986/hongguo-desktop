@@ -112,9 +112,17 @@
               <button class="round-btn" id="player-back" title="返回">
                 <span class="ico" data-icon="back"></span>
               </button>
-              <div class="player-heading">
-                <div class="ph-title" id="player-series-name"></div>
-                <div class="ph-sub" id="player-episode-name"></div>
+              <div class="player-drama-dock" id="player-drama-dock" role="button" tabindex="0" aria-label="查看剧集主页" title="查看剧集主页">
+                <div class="pdd-cover" id="player-drama-cover"></div>
+                <div class="pdd-copy">
+                  <div class="pdd-title-row">
+                    <span class="ph-title pdd-title" id="player-series-name"></span>
+                    <span class="pdd-arrow" aria-hidden="true">›</span>
+                  </div>
+                  <div class="pdd-meta" id="player-drama-meta"></div>
+                  <p class="pdd-intro" id="player-drama-intro"></p>
+                  <div class="ph-sub pdd-episode" id="player-episode-name"></div>
+                </div>
               </div>
             </div>
 
