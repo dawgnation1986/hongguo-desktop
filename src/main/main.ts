@@ -971,8 +971,37 @@ app.on('second-instance', () => {
   showMainWindow();
 });
 
+function cleanupUpdateLeftovers() {
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  const installDir = path.dirname(app.getPath('exe'));
+  let tries = 0;
+  const removeOldExe = () => {
+    tries++;
+    try {
+      for (const name of fs.readdirSync(installDir)) {
+        if (/\.old-\d+$/.test(name)) {
+          try { fs.rmSync(path.join(installDir, name), { force: true }); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    try {
+      const resDir = path.join(installDir, 'resources');
+      for (const name of fs.readdirSync(resDir)) {
+        if (name.includes('.hgnew-')) { try { fs.rmSync(path.join(resDir, name), { force: true }); } catch (_) {} }
+      }
+    } catch (_) {}
+    if (tries < 8) setTimeout(removeOldExe, 1200);
+  };
+  setTimeout(removeOldExe, 2200);
+  setTimeout(() => {
+    try { fs.rmSync(path.join(installDir, '.hg-update-tmp'), { recursive: true, force: true }); } catch (_) {}
+  }, 8000);
+}
+
 app.whenReady().then(async () => {
   try {
+    log(`[startup] version=${app.getVersion()} packaged=${app.isPackaged} exe=${app.getPath('exe')}`);
+    cleanupUpdateLeftovers();
     store = new Store(DATA_DIR);
     api = new HongguoAPI({ dataDir: DATA_DIR });
     const workerPath = path.join(__dirname, '..', '..', 'assets', 'decrypt-worker.txt');

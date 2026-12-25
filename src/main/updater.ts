@@ -3,7 +3,7 @@
 
 /**
  * 云更新：检测 GitHub Release（直连 + 国内加速镜像竞速），下载校验后解压到临时目录，
- * 与当前安装目录逐文件对比差异，仅替换变化的文件，并由独立 PowerShell 脚本在退出后应用更新并重启。
+ * 与当前安装目录逐文件对比差异，仅替换变化的文件，并由独立 Node 模式更新助手（ELECTRON_RUN_AS_NODE）在旧进程退出后校验、替换并重启。
  */
 const fs = require('fs');
 // Electron 会拦截结尾为 .asar 的路径，更新/修复包内自带的 resources/app.asar 必须用未劫持的 original-fs 读写
@@ -693,57 +693,6 @@ async function planDiff(stagingDir, installDir, log = () => {}) {
   return { changed, unchanged, total: stageFiles.length, changedBytes };
 }
 
-/* ---------------- 应用更新脚本 ---------------- */
-
-function makeApplyScriptPath(updatesDir) {
-  return path.join(updatesDir, 'apply-update.ps1');
-}
-
-function generateApplyPowerShell() {
-  return [
-    'param([int]$WaitPid, [string]$Manifest)',
-    "$ErrorActionPreference = 'Continue'",
-    '$m = $null',
-    '$failed = $false',
-    '$log = Join-Path (Split-Path -Parent $Manifest) \'apply.log\'',
-    'try {',
-    "  Add-Content -LiteralPath $log -Value ('[' + (Get-Date).ToString('s') + '] waiting pid ' + $WaitPid)",
-    '  $deadline = (Get-Date).AddSeconds(60)',
-    '  while ((Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 200 }',
-    '  if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { throw \'wait previous process timeout\' }',
-    '  Start-Sleep -Milliseconds 1000',
-    '  $m = Get-Content -Raw -Encoding UTF8 -LiteralPath $Manifest | ConvertFrom-Json',
-    "  $log = Join-Path $m.tempRoot 'apply.log'",
-    "  Add-Content -LiteralPath $log -Value ('[' + (Get-Date).ToString('s') + '] apply ' + $m.version)",
-    '  foreach ($rel in $m.files) {',
-    '    $src = Join-Path $m.sourceDir $rel',
-    '    $dst = Join-Path $m.installDir $rel',
-    '    $dir = Split-Path -Parent $dst',
-    "    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }",
-    '    $ok = $false',
-    '    for ($i = 0; $i -lt 80; $i++) {',
-    '      try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; $ok = $true; break } catch { Start-Sleep -Milliseconds 300 }',
-    '    }',
-    "    if ($ok) { Add-Content -LiteralPath $log -Value ('copied: ' + $rel) } else { $failed = $true; Add-Content -LiteralPath $log -Value ('copy failed: ' + $rel) }",
-    '  }',
-    "  if (-not $failed) { Add-Content -LiteralPath $log -Value 'apply done' }",
-    "} catch { $failed = $true; try { Add-Content -LiteralPath $log -Value ('apply error: ' + $_) } catch {} }",
-    'finally {',
-    '  if ($m -ne $null) {',
-    '    if (-not $failed) {',
-    '      try { Start-Process -FilePath (Join-Path $m.installDir $m.exeName) -WorkingDirectory $m.installDir | Out-Null } catch { try { Add-Content -LiteralPath $log -Value (\'start failed: \' + $_) } catch {} }',
-    '      Start-Sleep -Seconds 3',
-    '      if ($m.tempRoot) { try { Remove-Item -LiteralPath $m.tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {} }',
-    '      try { Remove-Item -LiteralPath $Manifest -Force -ErrorAction SilentlyContinue } catch {}',
-    '    } else {',
-    "      try { Add-Content -LiteralPath $log -Value 'apply aborted, temp files kept for diagnosis' } catch {}",
-    '    }',
-    '  }',
-    '  try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch {}',
-    '}',
-  ].join('\r\n');
-}
-
 function writeApplyManifest(updatesDir, manifest) {
   const file = path.join(updatesDir, 'apply-manifest.json');
   rawFs.writeFileSync(file, JSON.stringify(manifest, null, 2), 'utf8');
@@ -773,7 +722,20 @@ function getStatus() {
     auto: state.auto,
     publishedAt: state.publishedAt,
     canApply: !!opts.installDir,
+    lastApplyResult: readLastApplyResult(),
   };
+}
+
+function readLastApplyResult() {
+  try {
+    const file = path.join(opts.dataDir || path.join(opts.installDir || '', 'data'), 'update-result.json');
+    if (!rawFs.existsSync(file)) return null;
+    const data = JSON.parse(rawFs.readFileSync(file, 'utf8'));
+    if (!data || typeof data !== 'object') return null;
+    return data;
+  } catch (_) {
+    return null;
+  }
 }
 
 function setState(patch) {
@@ -887,25 +849,69 @@ async function apply() {
   const stagingDir = path.join(updatesDir, `staging-${currentRelease.version}`);
   if (!rawFs.existsSync(stagingDir)) throw new Error('更新解压目录不存在，请重新下载');
   const diff = await planDiff(stagingDir, opts.installDir, opts.log);
-  const scriptPath = makeApplyScriptPath(updatesDir);
-  rawFs.writeFileSync(scriptPath, generateApplyPowerShell(), 'utf8');
+  const helperPath = path.join(opts.installDir, 'resources', 'update-helper.js');
+  if (!rawFs.existsSync(helperPath)) {
+    throw new Error('缺少更新辅助程序 resources/update-helper.js，请下载完整安装包覆盖后再试');
+  }
+  // 记录每个待替换文件的 SHA256，由独立更新进程释放文件后校验并替换
+  const files = [];
+  for (const rel of diff.changed) {
+    files.push({ rel, sha256: await sha256File(path.join(stagingDir, rel)) });
+  }
   const manifestPath = writeApplyManifest(updatesDir, {
     version: currentRelease.version,
     sourceDir: stagingDir,
     tempRoot: updatesDir,
     installDir: opts.installDir,
     exeName: opts.exeName,
-    files: diff.changed,
+    files,
+    parentPid: process.pid,
+    logFile: path.join(opts.dataDir || path.join(opts.installDir, 'data'), 'update-apply.log'),
+    createdAt: Date.now(),
   });
   setState({ phase: 'applying', plan: diff });
-  opts.log(`[update] launching apply script: ${diff.changed.length} files`);
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath, '-WaitPid', String(process.pid), '-Manifest', manifestPath],
-    { detached: true, stdio: 'ignore', windowsHide: true }
-  );
-  child.unref();
-  return { ok: true, changed: diff.changed.length, files: diff.changed };
+  opts.log(`[update] launching apply helper: ${diff.changed.length} files, helper=${helperPath}`);
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+  // Electron 本体是 GUI 子系统程序，run-as-node 也不会弹出控制台窗口；
+  // 这里不再传 windowsHide，避免与 detached 同时设置控制台标志。
+  const child = spawn(process.execPath, [helperPath, manifestPath], {
+    detached: true,
+    stdio: 'ignore',
+    cwd: opts.installDir,
+    env,
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      let spawned = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      child.once('error', (err) => fail(new Error('无法启动更新进程：' + ((err && err.message) || err))));
+      child.once('spawn', () => {
+        spawned = true;
+        setTimeout(() => {
+          if (settled) return;
+          if (child.exitCode !== null || child.signalCode) {
+            fail(new Error(`更新进程启动后立即退出（${child.exitCode}）`));
+            return;
+          }
+          settled = true;
+          resolve();
+        }, 700);
+      });
+      child.once('exit', (code) => {
+        if (!spawned) fail(new Error(`更新进程启动失败（${code}）`));
+      });
+    });
+  } catch (e) {
+    setState({ phase: 'ready', error: (e && e.message) || '无法启动更新进程' });
+    throw e;
+  }
+  try { child.unref(); } catch (_) {}
+  return { ok: true, changed: diff.changed.length, files: diff.changed, helper: path.basename(helperPath) };
 }
 
 module.exports = {
@@ -930,7 +936,6 @@ module.exports = {
     resolveSha256,
     extractZip,
     planDiff,
-    generateApplyPowerShell,
     writeApplyManifest,
     sha256File,
     MIRROR_PREFIXES,

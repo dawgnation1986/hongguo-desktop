@@ -7471,314 +7471,6 @@ body[data-theme="card"] .me-recent-bar {
   .site-detail-head, .site-detail-body, .site-detail-foot { padding-left: 16px; padding-right: 16px; }
 }
 
-/* ========================================================================
-   v1.11.2 播放页剧集信息控件 + 浅色主题显示修复
-   ======================================================================== */
-
-/* 播放器左上角剧集信息控件：封面 / 剧名 / 标签集数 / 简介，点击进入剧集主页 */
-.player-drama-dock {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  max-width: 620px;
-  padding: 9px 14px 9px 9px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(12, 13, 18, 0.58);
-  color: #fff;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
-  cursor: pointer;
-  pointer-events: auto;
-  transition: background 0.16s ease, border-color 0.16s ease;
-}
-
-.player-drama-dock:hover {
-  background: rgba(20, 22, 30, 0.74);
-  border-color: rgba(255, 255, 255, 0.3);
-}
-
-.player-drama-dock:focus-visible {
-  outline: 2px solid rgba(255, 110, 90, 0.75);
-  outline-offset: 2px;
-}
-
-.pdd-cover {
-  width: 56px;
-  height: 78px;
-  flex: 0 0 56px;
-  border-radius: 8px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #2a1c24, #1c1e27);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.pdd-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.pdd-cover-ph {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  color: rgba(255, 255, 255, 0.72);
-}
-
-.pdd-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  text-align: left;
-}
-
-.pdd-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.player-drama-dock .pdd-title {
-  flex: 0 1 auto;
-  max-width: 100%;
-  min-width: 0;
-  font-size: 16px;
-  font-weight: 750;
-  line-height: 1.35;
-}
-
-.pdd-arrow {
-  flex-shrink: 0;
-  margin-top: -2px;
-  color: rgba(255, 255, 255, 0.62);
-  font-size: 20px;
-  line-height: 1;
-  transition: transform 0.16s ease, color 0.16s ease;
-}
-
-.player-drama-dock:hover .pdd-arrow {
-  color: #fff;
-  transform: translateX(2px);
-}
-
-.pdd-meta {
-  font-size: 12px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.8);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.player-drama-dock .pdd-intro {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: rgba(255, 255, 255, 0.68);
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.player-drama-dock .pdd-episode {
-  margin-top: 1px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.55);
-}
-
-/* 选集侧栏展开时顶部控件让出侧栏宽度，避免信息控件与侧栏重叠 */
-.player-view.side-open .player-topbar {
-  right: 336px;
-}
-
-@media (max-width: 1280px) {
-  .player-view.side-open .player-topbar {
-    right: 300px;
-  }
-}
-
-@media (max-width: 980px) {
-  .player-drama-dock .pdd-intro {
-    display: none;
-  }
-  .pdd-cover {
-    width: 46px;
-    height: 64px;
-    flex-basis: 46px;
-  }
-}
-
-/* 沉浸刷剧底部剧集信息控件 */
-.short-drama-dock {
-  display: flex;
-  align-items: flex-end;
-  gap: 13px;
-  width: 100%;
-  max-width: 640px;
-  padding: 10px 14px 10px 10px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: linear-gradient(90deg, rgba(10, 11, 16, 0.68), rgba(10, 11, 16, 0.42));
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
-}
-
-.short-drama-cover {
-  width: 62px;
-  height: 86px;
-  flex: 0 0 62px;
-  padding: 0;
-  border-radius: 9px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: linear-gradient(135deg, #3a2028, #1c1e27);
-  color: rgba(255, 255, 255, 0.8);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: transform 0.16s ease, border-color 0.16s ease;
-}
-
-.short-drama-cover:hover {
-  transform: translateY(-2px);
-  border-color: rgba(255, 255, 255, 0.34);
-}
-
-.short-drama-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.short-drama-cover-ph {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-}
-
-.short-drama-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.short-drama-title-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.short-info .short-title {
-  appearance: none;
-  border: 0;
-  padding: 0;
-  margin: 0;
-  background: transparent;
-  color: #fff;
-  font-family: inherit;
-  font-size: clamp(22px, 2.5vw, 31px);
-  font-weight: 800;
-  line-height: 1.22;
-  text-align: left;
-  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  cursor: pointer;
-  max-width: 100%;
-}
-
-.short-info .short-title:hover {
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 4px;
-}
-
-.short-drama-arrow {
-  flex-shrink: 0;
-  margin-top: 4px;
-  color: rgba(255, 255, 255, 0.66);
-  font-size: 24px;
-  line-height: 1;
-  transition: transform 0.16s ease, color 0.16s ease;
-}
-
-.short-drama-copy:hover .short-drama-arrow {
-  color: #fff;
-  transform: translateX(3px);
-}
-
-.short-drama-dock .short-meta {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.8);
-  letter-spacing: 0.2px;
-}
-
-.short-drama-dock .short-intro {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: rgba(255, 255, 255, 0.72);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  max-width: 520px;
-}
-
-.short-info-foot {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-width: 100%;
-}
-
-.short-info-foot .short-cta-row {
-  margin-top: 0;
-}
-
-.short-info-foot .short-cta {
-  height: 38px;
-  padding: 0 15px;
-  font-size: 12.5px;
-  border-radius: 10px;
-}
-
-.short-info-foot .short-creator {
-  height: 38px;
-  padding: 0 11px 0 4px;
-}
-
-.short-info-foot .short-avatar {
-  width: 30px;
-  height: 30px;
-}
-
 /* ---------- 浅色主题统一修复（暖白精修 / 内容卡片） ---------- */
 :is(body[data-theme="warm"], body[data-theme="card"]) .view {
   background: var(--bg);
@@ -8445,124 +8137,36 @@ body[data-theme="card"] .me-recent-bar {
   color: #b52a34;
 }
 
+
 /* ========================================================================
-   v1.11.4 播放页信息去胶囊化 + 标签改为 chip 标签组
+   v1.11.5 播放界面回到 v1.11.1 布局：点号标签、无封面无胶囊，
+   普通播放器统一使用沉浸刷剧的左下信息 + 右侧竖排操作栏
    ======================================================================== */
 
-/* 普通播放器左上角剧集信息：不再使用毛玻璃胶囊卡片 */
-.player-drama-dock {
-  align-items: flex-start;
-  gap: 12px;
+/* 剧名可点击进入剧集主页 */
+.short-title-link {
+  display: block;
+  width: 100%;
+  margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 0;
   background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-shadow: inherit;
+  cursor: pointer;
 }
 
-.player-drama-dock:hover {
-  background: transparent;
-  border-color: transparent;
-}
-
-.player-drama-dock .pdd-cover {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-}
-
-.player-drama-dock .pdd-title {
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.6);
-}
-
-.player-drama-dock:hover .pdd-title {
+.short-title-link:hover {
   text-decoration: underline;
   text-decoration-thickness: 2px;
-  text-underline-offset: 3px;
+  text-underline-offset: 4px;
 }
 
-.pdd-arrow,
-.short-drama-arrow {
-  display: none;
-}
-
-.pdd-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  line-height: 1.35;
-}
-
-.player-drama-dock .chip,
-.short-meta .chip {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.14);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.pdd-total,
-.short-total {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.72);
-  margin-left: 2px;
-  white-space: nowrap;
-}
-
-.player-drama-dock .pdd-intro {
-  color: rgba(255, 255, 255, 0.74);
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
-}
-
-.player-drama-dock .pdd-episode {
-  color: rgba(255, 255, 255, 0.66);
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
-}
-
-/* 沉浸刷剧底部剧集信息：去掉毛玻璃胶囊外框，直接叠加在底部渐变上 */
-.short-drama-dock {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow: none;
-}
-
-.short-drama-dock .short-drama-cover {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-}
-
-.short-drama-dock .short-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  line-height: 1.35;
-}
-
-.short-drama-dock .short-intro {
-  color: rgba(255, 255, 255, 0.76);
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
-}
-
-/* 创作者入口不再使用胶囊按钮外观 */
-.short-creator,
-.short-info-foot .short-creator {
+/* 创作者入口保持 v1.11.1 的排布顺序，但不用胶囊底 */
+.short-creator {
   height: auto;
   padding: 0;
   border: 0;
@@ -8573,8 +8177,7 @@ body[data-theme="card"] .me-recent-bar {
   gap: 8px;
 }
 
-.short-creator:hover,
-.short-info-foot .short-creator:hover {
+.short-creator:hover {
   background: transparent;
   border-color: transparent;
 }
@@ -8584,7 +8187,7 @@ body[data-theme="card"] .me-recent-bar {
   text-underline-offset: 2px;
 }
 
-.short-info-foot .short-avatar {
+.short-creator .short-avatar {
   width: 32px;
   height: 32px;
 }
@@ -8592,4 +8195,76 @@ body[data-theme="card"] .me-recent-bar {
 .short-creator-name,
 .short-creator-role {
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
+}
+
+/* 普通播放器：左下角剧集信息，沿用沉浸刷剧的字体与层级 */
+.player-info {
+  position: absolute;
+  left: 30px;
+  bottom: 128px;
+  z-index: 13;
+  width: min(640px, calc(100% - 156px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  text-align: left;
+  transition: width 0.22s ease;
+}
+
+.player-info .short-title {
+  margin-top: 2px;
+}
+
+.player-info .short-intro {
+  margin-bottom: 0;
+}
+
+.short-episode {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.66);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+  max-width: 600px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 普通播放器右侧竖排操作栏：复用沉浸刷剧 .short-side/.short-act 外观，抬到控制条上方 */
+.player-rail {
+  right: 26px;
+  bottom: 128px;
+  z-index: 13;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.player-rail.hidden-by-side {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(12px);
+}
+
+.player-view.side-open .player-info {
+  width: min(600px, calc(100% - 420px));
+}
+
+/* 打开选集/评论侧栏时播放器顶部只保留返回按钮，让其位于侧栏左侧 */
+.player-view.side-open .player-topbar {
+  right: 336px;
+}
+
+@media (max-width: 1280px) {
+  .player-view.side-open .player-topbar {
+    right: 300px;
+  }
+}
+
+@media (max-width: 980px) {
+  .player-info .short-intro {
+    display: none;
+  }
+  .player-info {
+    width: calc(100% - 130px);
+  }
 }

@@ -1,14 +1,14 @@
 {
-  "version": "1.11.4",
-  "tag": "v1.11.4",
-  "notes": "播放页信息去掉毛玻璃胶囊外框：普通播放器与沉浸刷剧的剧集信息直接叠加在画面上，标签改为详情页同款 chip 标签组；历史、收藏、点赞点击直接进入沉浸刷剧播放界面（右侧互动栏 + 底部剧集信息），历史记录从上次观看的集数与进度续播。",
-  "published_at": "2026-12-25T19:11:01Z",
+  "version": "1.11.5",
+  "tag": "v1.11.5",
+  "notes": "播放界面回退到 v1.11.1：沉浸刷剧与普通播放器统一左下角剧集信息（无封面、无毛玻璃外框、点号标签），普通播放器右侧新增沉浸式竖排操作栏，点击剧名可进剧集主页；修复 v1.11.3 自动更新提示重启后仍是旧版的问题，改为独立 Node 模式更新进程并写入更新日志，v1.11.3 用户可下载 Release 中的 hotfix 压缩包双击 update-to-v1.11.5.cmd 一次性升级。",
+  "published_at": "2026-12-25T19:45:00Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.4-win-x64.zip",
-      "size": 185946950,
-      "sha256": "dff583b15678e199af832f01648df149801b6e6309abfb882590a0235303edac",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.4/HongGuoDesktop-1.11.4-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.5-win-x64.zip",
+      "size": 185952118,
+      "sha256": "ede8edeb183e2c2e5c84c2d92d099f289fc67731eeed53cf16031e551d23b955",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.5/HongGuoDesktop-1.11.5-win-x64.zip"
     }
   }
 }
