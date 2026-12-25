@@ -279,6 +279,24 @@
       danmakuSize: 'md',
       danmakuOpacity: 0.92,
       danmakuDensity: 'normal',
+      closeAction: 'tray',
+      autoUpdate: true,
+      autoDownloadUpdate: true,
+    },
+    update: {
+      phase: 'idle',
+      currentVersion: '',
+      latestVersion: '',
+      notes: '',
+      progress: 0,
+      downloaded: 0,
+      total: 0,
+      speed: 0,
+      mirror: '',
+      error: '',
+      plan: null,
+      canApply: false,
+      auto: false,
     },
     appInfo: { version: '1.0.0', dataDir: '', platform: '' },
     history: [],
@@ -5438,6 +5456,109 @@
 
   /* ---------------- 设置弹窗 ---------------- */
 
+  const UPDATE_PHASE_TEXT = {
+    idle: '尚未检查更新',
+    checking: '正在连接 GitHub 与国内镜像检测新版本',
+    latest: '当前已是最新版本',
+    available: '发现新版本，可下载更新包',
+    downloading: '正在下载更新包',
+    verifying: '正在校验文件完整性',
+    extracting: '正在解压更新包',
+    comparing: '正在对比安装目录差异',
+    ready: '更新包已准备就绪，重启后仅替换有变化的文件',
+    applying: '正在退出并应用更新',
+    error: '更新失败',
+  };
+
+  function updateStatusText(u) {
+    const st = u || state.update || {};
+    let text = UPDATE_PHASE_TEXT[st.phase] || UPDATE_PHASE_TEXT.idle;
+    if (st.error) text = `${text}：${st.error}`;
+    return text;
+  }
+
+  function updateBlockHtml() {
+    const u = state.update || {};
+    const phase = u.phase || 'idle';
+    const pct = Math.max(0, Math.min(100, Math.round((Number(u.progress) || 0) * 100)));
+    const busy = ['checking', 'downloading', 'verifying', 'extracting', 'comparing', 'applying'].includes(phase);
+    const latest = u.latestVersion || '';
+    const notes = u.notes ? String(u.notes).split('\n').slice(0, 6).join('<br />') : '';
+    const plan = u.plan || null;
+    const changed = plan && typeof plan.changed === 'number' ? plan.changed : (plan && Array.isArray(plan.changed) ? plan.changed.length : 0);
+    const mirrorName = u.mirror || '';
+    let progressHtml = '';
+    if (phase === 'downloading') {
+      progressHtml = `<div class="update-progress"><div class="update-progress-bar"><span style="width:${pct}%"></span></div><div class="update-meta">${pct}% · ${esc(fmtSize(u.downloaded || 0))} / ${esc(fmtSize(u.total || 0))}${u.speed ? ` · ${esc(fmtSize(u.speed))}/s` : ''}${mirrorName ? ` · ${esc(mirrorName)}` : ''}</div></div>`;
+    } else if (phase === 'extracting' || phase === 'comparing') {
+      progressHtml = `<div class="update-progress"><div class="update-progress-bar indeterminate"><span></span></div></div>`;
+    } else if (phase === 'ready' || phase === 'applying') {
+      progressHtml = `<div class="update-ready-info">已下载 v${esc(latest || '')}：${plan ? `共 ${esc(String(plan.total || 0))} 个文件，其中 ${esc(String(changed))} 个文件有变化` : '更新包已解压完成'}${plan && plan.changedBytes ? `（约 ${esc(fmtSize(plan.changedBytes))}）` : ''}${mirrorName ? ` · 线路：${esc(mirrorName)}` : ''}</div>`;
+    } else if (phase === 'available') {
+      progressHtml = `<div class="update-ready-info">新版本 v${esc(latest)} 可用${notes ? `<div class="update-notes">${notes}</div>` : ''}</div>`;
+    } else if (phase === 'error') {
+      progressHtml = `<div class="update-error">${esc(u.error || '未知错误')}</div>`;
+    } else if (phase === 'checking') {
+      progressHtml = `<div class="update-progress"><div class="update-progress-bar indeterminate"><span></span></div></div>`;
+    }
+    let buttons = '';
+    if (phase === 'ready' && plan && plan.previewOnly) {
+      buttons = `<button class="btn ghost small" disabled>仅 Windows 打包版支持自动替换</button><button class="btn ghost small" data-action="update-download">重新下载</button>`;
+    } else if (phase === 'ready') {
+      buttons = `<button class="btn primary small" data-action="update-apply">${ICON('check')}<span>重启并更新</span></button><button class="btn ghost small" data-action="update-download" ${busy ? 'disabled' : ''}>重新下载</button>`;
+    } else if (phase === 'available') {
+      buttons = `<button class="btn primary small" data-action="update-download" ${busy ? 'disabled' : ''}>${ICON('download')}<span>下载并准备更新</span></button><button class="btn ghost small" data-action="update-check" ${busy ? 'disabled' : ''}>重新检查</button>`;
+    } else if (phase === 'downloading' || phase === 'verifying' || phase === 'extracting' || phase === 'comparing' || phase === 'applying') {
+      buttons = `<button class="btn ghost small" disabled>处理中…</button>`;
+    } else {
+      buttons = `<button class="btn ghost small" data-action="update-check" ${busy ? 'disabled' : ''}>${ICON('refresh')}<span>检查更新</span></button>`;
+    }
+    return `<div class="update-block" id="update-block">
+      <div class="update-head"><div><strong>软件更新</strong><small>自动检测 GitHub Release，测速选择直连或国内高速镜像，校验 SHA256 后解压并对比差异，仅替换变化的文件</small></div><span class="update-version">${esc(u.currentVersion || state.appInfo.version || '')}${latest && phase !== 'latest' ? ` → ${esc(latest)}` : ''}</span></div>
+      <div class="update-status ${phase === 'error' ? 'is-error' : ''}">${esc(updateStatusText(u))}</div>
+      ${progressHtml}
+      <div class="update-actions">${buttons}</div>
+    </div>`;
+  }
+
+  function refreshUpdateBlock() {
+    const box = $('#update-block');
+    if (!box) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = updateBlockHtml();
+    const fresh = tmp.firstElementChild;
+    if (fresh) { box.replaceWith(fresh); injectIcons(fresh); }
+  }
+
+  function refreshUpdatePill() {
+    const pill = $('#update-pill');
+    if (!pill) return;
+    const u = state.update || {};
+    const phase = u.phase || 'idle';
+    if (phase === 'downloading') {
+      pill.textContent = `更新 ${Math.round((Number(u.progress) || 0) * 100)}%`;
+      pill.classList.remove('hidden');
+    } else if (phase === 'ready' && !(u.plan && u.plan.previewOnly)) {
+      pill.textContent = '更新已就绪';
+      pill.classList.remove('hidden');
+    } else if (phase === 'available') {
+      pill.textContent = `发现 v${u.latestVersion || '新版本'}`;
+      pill.classList.remove('hidden');
+    } else if (phase === 'checking' || phase === 'verifying' || phase === 'extracting' || phase === 'comparing') {
+      pill.textContent = '准备更新';
+      pill.classList.remove('hidden');
+    } else {
+      pill.classList.add('hidden');
+    }
+  }
+
+  function applyUpdateStatus(st) {
+    if (!st) return;
+    state.update = { ...state.update, ...st };
+    refreshUpdatePill();
+    refreshUpdateBlock();
+  }
+
   function openSettings() {
     const s = state.settings;
     const root = $('#modal-root');
@@ -5502,8 +5623,8 @@
             </select>
           </div>
           <div class="form-row">
-            <div class="form-label"><span>弹幕透明度</span><small>{{opacity}}%</small></div>
-            <input class="form-range" id="set-danmaku-opacity" type="range" min="30" max="100" step="5" value="{{opacity}}" />
+            <div class="form-label"><span>弹幕透明度</span><small>${Math.round((Number(s.danmakuOpacity) || 0.92) * 100)}%</small></div>
+            <input class="form-range" id="set-danmaku-opacity" type="range" min="30" max="100" step="5" value="${Math.round((Number(s.danmakuOpacity) || 0.92) * 100)}" />
           </div>
           <div class="form-row column">
             <div class="form-label"><span>ffmpeg 路径（可选）</span><small>下载合成时使用；留空会自动检测系统 ffmpeg，找不到则首次自动下载</small></div>
@@ -5513,6 +5634,22 @@
             <div class="form-label"><span>数据目录</span><small>设置、观看记录、下载文件与缓存均保存在这里</small></div>
             <div class="path-box"><code>${esc(state.appInfo.dataDir || '')}</code><button class="btn small ghost" data-action="open-datadir">${ICON('folder')}<span>打开目录</span></button></div>
           </div>
+          <div class="form-row">
+            <div class="form-label"><span>关闭主窗口时</span><small>常驻托盘会继续保留后台播放与预加载，右键托盘图标或托盘菜单可彻底退出</small></div>
+            <select class="form-select" id="set-close-action">
+              <option value="tray" ${s.closeAction !== 'exit' ? 'selected' : ''}>最小化到系统托盘，常驻后台</option>
+              <option value="exit" ${s.closeAction === 'exit' ? 'selected' : ''}>直接退出程序</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>自动检查更新</span><small>启动后自动检测 GitHub 最新 Release（GitHub API 不可用时自动尝试镜像与 update.json）</small></div>
+            <label class="switch"><input type="checkbox" id="set-autoupdate" ${s.autoUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
+          </div>
+          <div class="form-row">
+            <div class="form-label"><span>自动下载并准备更新</span><small>检测到新版本后自动测速下载、校验解压并对比差异；准备完成后由你确认重启更新，避免播放中强制退出</small></div>
+            <label class="switch"><input type="checkbox" id="set-autodownload" ${s.autoDownloadUpdate !== false ? 'checked' : ''} /><span class="switch-track"></span></label>
+          </div>
+          ${updateBlockHtml()}
           <div class="about-box">
             <div class="about-title">红果短剧桌面版 v${esc(state.appInfo.version || '1.0.0')}</div>
             <div>自绘界面 + 原生数据层的非官方桌面客户端，不加载官网页面。接口与内容版权归平台所有，仅供个人学习研究使用。</div>
@@ -5566,6 +5703,12 @@
     const theme = $('#set-theme').value;
     const playbackRate = Math.min(3, Math.max(0.5, Number($('#set-rate').value) || 1));
     const ffmpegPath = $('#set-ffmpeg').value.trim();
+    const closeActionEl = $('#set-close-action');
+    const autoUpdateEl = $('#set-autoupdate');
+    const autoDownloadEl = $('#set-autodownload');
+    const closeAction = closeActionEl && closeActionEl.value === 'exit' ? 'exit' : 'tray';
+    const autoUpdate = autoUpdateEl ? !!autoUpdateEl.checked : true;
+    const autoDownloadUpdate = autoDownloadEl ? !!autoDownloadEl.checked : true;
     try {
       state.settings = await window.hongguo.settings.set({
         definition: def,
@@ -5578,6 +5721,9 @@
         theme,
         playbackRate,
         ffmpegPath,
+        closeAction,
+        autoUpdate,
+        autoDownloadUpdate,
       });
       applyTheme();
       if (state.danmakuLayer && state.danmakuLayer.setConfig) state.danmakuLayer.setConfig({ size: danmakuSize, density: danmakuDensity, opacity: danmakuOpacity });
@@ -5613,6 +5759,8 @@
     });
 
     // 标题栏 / 窗口按钮
+    const updatePill = $('#update-pill');
+    if (updatePill) updatePill.addEventListener('click', () => openSettings());
     $('#win-min').addEventListener('click', () => window.hongguo.win.minimize());
     $('#win-max').addEventListener('click', () => window.hongguo.win.maximizeToggle());
     $('#win-close').addEventListener('click', () => window.hongguo.win.close());
@@ -6170,6 +6318,40 @@
       if (action === 'login-send-code') return loginSendCode();
       if (action === 'login-submit') return loginSubmit();
       if (action === 'settings-save') return saveSettingsFromModal();
+      if (action === 'update-check') {
+        try {
+          const st = await window.hongguo.update.check({ silent: false, autoDownload: state.settings.autoDownloadUpdate !== false });
+          if (st) applyUpdateStatus(st);
+          if (st && st.phase === 'latest') showToast('当前已是最新版本', 'success');
+          else if (st && st.phase === 'available') showToast(`发现新版本 v${st.latestVersion || ''}`, 'info');
+          else if (st && st.phase === 'error') showToast('检查更新失败：' + (st.error || '请稍后重试'), 'error');
+        } catch (err) {
+          showToast('检查更新失败：' + ((err && err.message) || '请稍后重试'), 'error');
+        }
+        return;
+      }
+      if (action === 'update-download') {
+        try {
+          const st = await window.hongguo.update.download();
+          if (st) applyUpdateStatus(st);
+          if (st && st.phase === 'error') showToast('下载更新失败：' + (st.error || ''), 'error');
+        } catch (err) {
+          showToast('下载更新失败：' + ((err && err.message) || '请稍后重试'), 'error');
+        }
+        return;
+      }
+      if (action === 'update-apply') {
+        confirmDialog({
+          title: '重启并更新',
+          text: '应用将退出，更新脚本会等待进程结束后仅替换有变化的文件并自动重新启动。未保存的播放进度会保留在本地。',
+          confirmText: '立即重启更新',
+          onConfirm: async () => {
+            const st = await window.hongguo.update.apply();
+            if (st) applyUpdateStatus(st);
+          },
+        });
+        return;
+      }
       if (action === 'open-datadir') {
         try {
           await window.hongguo.app.openDataDir();
@@ -6323,9 +6505,14 @@
 
     injectIcons(document);
     bindGlobalEvents();
+    try {
+      if (window.hongguo.update && window.hongguo.update.onStatus) {
+        window.hongguo.update.onStatus((st) => applyUpdateStatus(st));
+      }
+    } catch (_) {}
 
     try {
-      const [settings, history, downloads, info, profile, favorites, likes, follows, stats, cloudStatus] = await Promise.all([
+      const [settings, history, downloads, info, profile, favorites, likes, follows, stats, cloudStatus, updateStatus] = await Promise.all([
         window.hongguo.settings.get(),
         window.hongguo.history.get(),
         window.hongguo.downloads.list(),
@@ -6336,11 +6523,13 @@
         window.hongguo.follows.get().catch(() => []),
         window.hongguo.stats.get().catch(() => ({ days: {}, total: 0 })),
         window.hongguo.cloud.status().catch(() => null),
+        window.hongguo.update && window.hongguo.update.status ? window.hongguo.update.status().catch(() => null) : null,
       ]);
       state.settings = { ...state.settings, ...(settings || {}) };
       state.history = history || [];
       state.downloads = downloads || [];
       state.appInfo = { ...state.appInfo, ...(info || {}) };
+      if (updateStatus) applyUpdateStatus(updateStatus);
       state.profile = profile || null;
       if (cloudStatus) {
         state.cloud = {

@@ -11,8 +11,23 @@
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 > `vendor/drama` 中的播放取流与账号云同步模块来自 `jackotom/hongguo-drama`（GPL-3.0-only），来源与授权说明见 `vendor/drama/NOTICE.md`。
 
-## 功能（v1.9.1）
+## 功能（v1.10.0）
 
+- **v1.10.0 云更新**：
+  - 自动检测 GitHub 最新 Release：并发请求 GitHub API、各国内镜像代理的 API 与仓库根目录 `update.json`，谁先返回有效版本信息就用谁，兼容 GitHub API 被墙或限流的情况
+  - 更新包下载前对 GitHub 直连与国内加速镜像（ghfast、gh-proxy、ghproxy.net、moeyy、llkk、ghproxy.cfd、gh-proxy.org）做 128KB Range 并发测速；直连达到最快线路 70% 时优先直连，否则自动选择最快的国内镜像；每个探测有硬超时，单个慢线路不会拖住整体
+  - 下载 .part 临时文件并显示百分比 / 已下载大小 / 速度 / 当前线路；校验文件大小与 SHA256（优先 `update.json` 内置值，其次并发抓取 `.sha256` 资产），失败自动删除临时文件并切换下一线路
+  - 用 AdmZip 安全解压到 `data/updates/staging-<版本>`（防路径穿越），与当前安装目录逐文件对比大小与 SHA256，生成只包含变化文件的差异计划；设置里显示总文件数、变化文件数与变化字节数
+  - 点击「重启并更新」后由独立 PowerShell 脚本等待主进程退出，逐文件重试替换变化文件、写 `apply.log` 并自动重新启动客户端，随后清理暂存目录与脚本
+  - 设置弹窗新增「自动检查更新」「自动下载并准备更新」开关、「检查更新 / 下载并准备更新 / 重启并更新」按钮与版本状态；标题栏在发现新版本、下载中、更新就绪时显示更新提示，应用启动 4.5 秒后静默检查（可在设置关闭自动检查）；根目录维护 `update.json` 作为元数据兜底
+- **v1.10.0 独立视频工作进程与启动预取**：
+  - 新增 `src/main/video-pool.ts` 与 `src/main/video-worker.ts`：使用 2 个 Electron `utilityProcess` 独立工作进程执行 App 片源的取流、多路 Range 分片下载、contentKey 本地 CENC 解密与 MP4 探针，主进程只负责调度与缓存命中快速返回
+  - 工作进程启动后自行预热播放设备身份；调度优先把空闲进程留给用户播放请求，后台预取最多占用 1 个工作进程；同一集数的预取与播放请求共享同一个 Promise，避免重复取流；工作进程意外退出会自动重建并回退主进程执行
+  - 应用启动时立即开始拉取首条推荐流，并按其首集 vid 预热：App 数字分集交给视频工作进程预解密；官网回退分集（App 风控返回空列表时）走官网详情 `vid_list` 兜底，并提前在本地流服务准备 DASH/直链会话，渲染层播放时复用同一会话
+  - 首屏分集解析并行化：App 分集超过 250ms 未返回时同时请求官网分集与详情，App 空响应时直接使用官网 `vid_list` 兜底并短暂缓存，启动预取与渲染层首次 `api:episodes` 共享同一个在途请求，减少重复等待
+- **v1.10.0 关闭行为**：
+  - 默认关闭主窗口时最小化到系统托盘常驻后台（继续保留后台播放、预加载与视频工作进程），托盘左键 / 双击恢复主界面，托盘右键菜单可「退出红果短剧」
+  - 设置弹窗新增「关闭主窗口时」选项，可改为直接退出程序；托盘不可用时自动回退为直接关闭，不会出现窗口隐藏后无法恢复的情况
 - **播放空响应与加载慢修复**：
   - 集成分支版 App 取流链路（`vendor/drama/app-source.js`）：每次取流内部动态多路由（video_tab / preload_current / player_b / player_a / models / legacy）并自动轮换播放身份，取代旧链路连续空响应后 30 秒起步、最高 5 分钟的全局冷却
   - 取流成功拿到 `contentKey` 后直接走本地 CENC 解密成标准 MP4，并复用原有缓存命名与并发去重；实测网络与上游正常时取流到可播放约 2.0-2.3 秒；v1.9.1 进一步把播放设备注册、详情页预解密和片源并发分片下载提前并行处理
@@ -122,7 +137,7 @@
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.9.1-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
+1. 解压 `dist/HongGuoDesktop-1.10.0-win-x64.zip`，首次运行先双击 `Install-Cert-And-Start.bat` 安装本地签名证书信任并启动
 2. 双击 `HongGuoDesktop.exe`
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
@@ -164,6 +179,7 @@ data/
   sdk-keys.json        App SDK 设备注册密钥
   stream-cache/        App 片源解密缓存与明文 MP4
   downloads/           解密 / 合成后的 MP4
+  updates/             云更新下载的 zip、解压暂存目录、差异清单与应用脚本
   app.log              运行日志
   runtime/             Chromium 缓存与会话（通过 app.setPath('userData') 重定向）
   bin/ffmpeg.exe       仅当使用自动下载回退时出现
@@ -177,11 +193,11 @@ data/
 
 ```bash
 cd hongguo-desktop
-npm install                 # 运行依赖 heic-convert；devDependencies：typescript 6.0.3、electron 45.8.2、electron-builder 26.18.0、playwright-core
+npm install                 # 运行依赖 adm-zip、heic-convert；devDependencies：typescript 6.0.3、electron 45.8.2、electron-builder 26.18.0、playwright-core
 npm run build               # tsc 把 src/**/*.ts 编译到 build/，再复制 index.html 与 styles.css
 npm start                   # 先构建再启动桌面端（Windows / 桌面 Linux）
 npm run start:headless      # Linux 无显示器环境（xvfb + --no-sandbox --disable-gpu）
-npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.9.1-win-x64.zip
+npm run pack:win            # 先构建，再生成 dist/HongGuoDesktop-1.10.0-win-x64.zip
 npm run pack:linux          # 仅用于验证打包后运行路径
 ```
 
@@ -193,9 +209,12 @@ npm run pack:linux          # 仅用于验证打包后运行路径
 
 ```
 src/main/        （全部为 .ts，tsc 编译到 build/main/）
-  main.ts         便携目录、无边框窗口、IPC、playCache、App SDK 初始化、日志
-  preload.ts      contextBridge 暴露 window.hongguo（api/stream/auth/account/history/downloads/settings/favorites/stats/app/win）
-  app-sdk.ts      App 播放 SDK 适配：设备标识与密钥路径、完整分集、取流解密、预热、MP4 探针
+  main.ts         便携目录、无边框窗口、托盘、IPC、启动预取、分集解析合并、流会话缓存、日志
+  preload.ts      contextBridge 暴露 window.hongguo（api/stream/auth/account/history/downloads/settings/favorites/stats/app/update/win）
+  app-sdk.ts      App 播放 SDK 适配：设备标识与密钥路径、完整分集、取流解密、预热、MP4 探针、视频工作池调度
+  video-pool.ts   视频工作进程池：2 个 utilityProcess、预取/播放入队优先级、崩溃重建与回退
+  video-worker.ts 独立视频工作进程入口：预热播放设备并执行 App 取流、下载、CENC 解密
+  updater.ts      云更新：Release / update.json 获取、国内镜像测速、SHA256 校验下载、解压差异对比与退出后替换重启
   app-content.ts  App 内容接口：创作者资料/作品/演职员、App 书城发现、App 搜索联想
   api.ts          官网接口：推荐流游标分页、detail、episode-summaries、play-info、榜单/分类 SSR、评论、弹幕
   official.ts     隐藏官网同源会话：签名搜索、搜索联想、账号 profile 与收藏 / 喜欢 / 观看历史读取
@@ -249,6 +268,14 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.10.0（2026-12-25）
+
+- 独立视频工作进程：无头 Electron 启动日志确认 `[video-pool] started 2 worker processes`；Linux asar 打包产物同样启动 2 个工作进程；独立脚本验证工作进程往返调用并把上游空响应的 `PLAYBACK_EMPTY_RESPONSE` 错误码与文案结构化返回主进程
+- 启动预取与首屏提速：启动阶段即请求首条推荐流并预热首集；在官网分集接口返回空数据（风控）的时段，回退到官网详情 `vid_list` 并提前准备 DASH 会话，首条推荐视频到可播放时间由约 12-14 秒降至约 9.6 秒（本机云主机出口访问上游接口与 CDN 波动较大，不同时段有差异）；渲染层首次 `api:episodes` 与启动预取共享同一在途请求，无重复分集请求
+- 云更新：设置弹窗验证自动检查更新、自动下载准备更新开关与更新状态面板；手动检查实测通过 GitHub API 与 ghproxy 等镜像获取到 v1.9.1 最新版本；镜像测速实测 8 条线路并发探测硬超时 4.2 秒内结束，直连最快时优先直连，国内代理 ghproxy.org / ghproxy.net / ghproxy.cfd 可用；本地 HTTP 服务模拟更新包验证下载进度、大小校验、SHA256 校验失败拒绝、AdmZip 解压和差异计划（4 个文件中 3 个变化、1 个相同跳过）
+- 关闭行为：默认关闭窗口后窗口隐藏、进程继续驻留；设置 `closeAction=exit` 后关闭窗口应用退出；Linux 无头环境托盘图标创建未报错
+- 已知限制：Windows 真机 PowerShell 替换脚本与自动重启尚未实测；当前测试时段 App 分集接口多次返回「空 data，疑似风控」，官网 DASH 回退路径正常
 
 ### v1.9.1（2026-12-23）
 
@@ -380,7 +407,8 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 
 ### 已知限制
 
-- 移动 / 电视端专属功能未做：电视遥控器输入法与电视搜索、DLNA 投屏、竖屏触摸手势、应用内更新、长按临时加速、清屏播放等
+- 移动 / 电视端专属功能未做：电视遥控器输入法与电视搜索、DLNA 投屏、竖屏触摸手势、长按临时加速、清屏播放等
+- 云更新的自动替换步骤依赖 Windows PowerShell 脚本，已在 Linux 环境验证元数据获取、国内镜像测速、本地 HTTP 下载、SHA256 拒绝错误包、AdmZip 解压与逐文件差异计划；PowerShell 实际退出后替换并重启的 Windows 真机流程尚未在本环境执行
 - 账号收藏 / 喜欢 / 观看历史读取仍走官网隐藏会话的只读接口；进度上报、收藏、点赞、关注、评论、历史删除等写操作走 App 端云接口，可能受上游风控/限额影响；预约与收藏夹增删改/移动、弹幕发送已有云能力与 IPC，但暂无界面入口	- 云同步依赖官方 App 端签字与设备会话，遇到上游接口调整可能导致云端写操作暂时失败，此时本机收藏 / 记录仍保持可用
 - 登录弹窗的验证码 / 二维码由隐藏同源会话驱动，仍依赖官网登录组件；遇到官网额外弹滑块校验时可能需要在官网会话内完成，自绘弹窗暂未内置滑块交互
 - 打包后的 Linux 同构产物验证通过；Windows zip 使用 Electron 45.8.2 win32-x64 生成，Linux 环境无法直接运行 exe，Windows 真机启动未实测

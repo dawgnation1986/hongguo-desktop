@@ -129,6 +129,13 @@ contextBridge.exposeInMainWorld('hongguo', {
     info: () => call('app:info'),
     openDataDir: () => call('app:openDataDir'),
   },
+  update: {
+    status: () => call('update:status'),
+    check: (options) => call('update:check', options || {}),
+    download: () => call('update:download'),
+    apply: () => call('update:apply'),
+    onStatus: (cb) => subscribe('update:status', cb),
+  },
   win: {
     minimize: () => ipcRenderer.send('window:minimize'),
     maximizeToggle: () => ipcRenderer.send('window:maximizeToggle'),

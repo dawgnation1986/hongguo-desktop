@@ -338,6 +338,11 @@ async function warmPlaybackDevice() {
 }
 
 const RESOLVE_INFLIGHT = new Map();
+const PLAYBACK_INFLIGHT = new Map();
+
+function normalizeQuality(quality) {
+  return ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
+}
 
 /** 解析一集的可播放明文 MP4：新版取流优先，失败才退回旧 SDK 路径。 */
 function resolvePlayableFile(id, q, allowBvc2) {
@@ -387,12 +392,8 @@ async function resolvePlayableFileInner(id, q, allowBvc2) {
   }
 }
 
-async function preparePlayback(vid, quality, opts = {}) {
-  const id = String(vid || '');
-  if (!isAppVid(id)) throw new Error('无效的 App 分集编号');
-  const q = ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
+function buildPlaybackMeta(filePath, q, opts = {}) {
   const allowBvc2 = !!opts.allowBvc2;
-  const filePath = await resolvePlayableFile(id, q, allowBvc2);
   const probe = probeMp4(filePath);
   const duration = probe.duration || Number(opts.durationHint) || 0;
   const width = probe.width || (q === '1080p' ? 1920 : q === '720p' ? 1280 : q === '480p' ? 854 : 640);
@@ -408,12 +409,61 @@ async function preparePlayback(vid, quality, opts = {}) {
   };
 }
 
-/** 下一集预加载：只探测/解密缓存，不抛给 UI。 */
+/** 在当前进程直接执行取流/下载/解密（工作进程内使用，或工作池不可用时降级）。 */
+async function preparePlaybackDirect(vid, quality, opts = {}) {
+  const id = String(vid || '');
+  if (!isAppVid(id)) throw new Error('无效的 App 分集编号');
+  const q = normalizeQuality(quality);
+  const allowBvc2 = !!opts.allowBvc2;
+  const filePath = await resolvePlayableFile(id, q, allowBvc2);
+  return buildPlaybackMeta(filePath, q, opts);
+}
+
+/** 统一入口：优先投递到独立视频工作进程；主进程只保留缓存命中快速路径。 */
+function resolvePlaybackJob(kind, vid, quality, opts = {}) {
+  const id = String(vid || '');
+  if (!isAppVid(id)) return Promise.reject(new Error('无效的 App 分集编号'));
+  const q = normalizeQuality(quality);
+  const allowBvc2 = !!opts.allowBvc2;
+  const { HgStream } = requireSdk();
+  const cached = HgStream.cachedPath(id, q);
+  if (cached) return Promise.resolve(buildPlaybackMeta(cached, q, opts));
+  const key = `${id}|${q}|${allowBvc2 ? 'bvc2' : 'std'}`;
+  const existing = PLAYBACK_INFLIGHT.get(key);
+  if (existing) return existing;
+  let task;
+  if (process.env.HONGGUO_VIDEO_WORKER === '1') {
+    task = preparePlaybackDirect(id, q, opts);
+  } else {
+    let pool = null;
+    try { pool = require('./video-pool'); } catch (_) {}
+    if (pool && typeof pool.isAvailable === 'function' && pool.isAvailable()) {
+      task = pool.run(kind, {
+        vid: id,
+        quality: q,
+        opts: { allowBvc2, durationHint: Number(opts.durationHint) || 0 },
+      });
+    } else {
+      task = preparePlaybackDirect(id, q, opts);
+    }
+  }
+  PLAYBACK_INFLIGHT.set(key, task);
+  task.then(
+    () => PLAYBACK_INFLIGHT.delete(key),
+    () => PLAYBACK_INFLIGHT.delete(key)
+  );
+  return task;
+}
+
+async function preparePlayback(vid, quality, opts = {}) {
+  return resolvePlaybackJob('prepare', vid, quality, opts || {});
+}
+
+/** 下一集预加载：只探测/解密缓存，不抛给 UI；与正在播放请求共享同一任务。 */
 async function prewarm(vid, quality) {
   if (!isAppVid(vid)) return false;
-  const q = ['1080p', '720p', '480p', '360p'].includes(quality) ? quality : '720p';
   try {
-    await resolvePlayableFile(String(vid), q, false);
+    await resolvePlaybackJob('prewarm', String(vid), normalizeQuality(quality), {});
     return true;
   } catch (e) {
     // 空响应/限流时直接放弃预热，避免失败重试放大上游压力
@@ -431,13 +481,32 @@ async function prewarmSeries(seriesId, quality, index = 0) {
   return ep.item_id;
 }
 
+/** 初始化独立视频工作进程池；工作进程启动后会自行预热播放设备身份。 */
+function startVideoWorkers(dataDir, options = {}) {
+  try {
+    const pool = require('./video-pool');
+    const log = (options && options.log) || (() => {});
+    return !!pool.start(dataDir, { log });
+  } catch (e) {
+    if (options && options.log) options.log('[video-pool] start failed: ' + ((e && e.message) || e));
+    return false;
+  }
+}
+
+function stopVideoWorkers() {
+  try { require('./video-pool').stop(); } catch (_) {}
+}
+
 module.exports = {
   init,
   isAppVid,
   getEpisodes,
   preparePlayback,
+  preparePlaybackDirect,
   prewarm,
   prewarmSeries,
   warmPlaybackDevice,
+  startVideoWorkers,
+  stopVideoWorkers,
   probeMp4,
 };

@@ -19,6 +19,9 @@ const DEFAULT_SETTINGS = {
   danmakuSize: 'md',
   danmakuOpacity: 0.92,
   danmakuDensity: 'normal',
+  closeAction: 'tray',
+  autoUpdate: true,
+  autoDownloadUpdate: true,
 };
 
 function todayKey(d = new Date()) {

@@ -3,7 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, ipcMain, shell, Menu, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, session, Tray, nativeImage } = require('electron');
 const { HongguoAPI } = require('./api');
 const { Store } = require('./store');
 const { StreamServer } = require('./stream');
@@ -13,6 +13,7 @@ const { AuthManager } = require('./auth');
 const appSdk = require('./app-sdk');
 const appContent = require('./app-content');
 const cloud = require('./cloud');
+const updater = require('./updater');
 
 const DATA_DIR = process.env.HONGGUO_DATA_DIR
   ? path.resolve(process.env.HONGGUO_DATA_DIR)
@@ -46,9 +47,53 @@ let auth = null;
 let cloudStatusCache = null;
 let quitting = false;
 let auxShutdown = false;
+let tray = null;
+let startupFeedPromise = null;
+let updateTimer = null;
 const playCache = new Map();
+const webStreamCache = new Map();
 const coverCache = new Map();
 let logStream = null;
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady()) createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function ensureTray() {
+  if (tray) return tray;
+  try {
+    let image = nativeImage.createFromPath(path.join(__dirname, '..', '..', 'assets', 'icon.png'));
+    if (!image || image.isEmpty()) return null;
+    if (process.platform === 'win32') image = image.resize({ width: 16, height: 16 });
+    tray = new Tray(image);
+    tray.setToolTip('红果短剧桌面版');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示主界面', click: showMainWindow },
+      { type: 'separator' },
+      { label: '退出红果短剧', click: () => { quitting = true; app.quit(); } },
+    ]));
+    tray.on('click', showMainWindow);
+    tray.on('double-click', showMainWindow);
+  } catch (e) {
+    log('[tray] init failed: ' + ((e && e.message) || e));
+    try { if (tray) tray.destroy(); } catch (_) {}
+    tray = null;
+    return null;
+  }
+  return tray;
+}
+
+function destroyTray() {
+  if (!tray) return;
+  try { tray.destroy(); } catch (_) {}
+  tray = null;
+}
 
 function shutdownAux() {
   if (auxShutdown) return;
@@ -62,6 +107,164 @@ function shutdownAux() {
   try {
     if (streamServer) streamServer.stop().catch(() => {});
   } catch (_) {}
+}
+
+function pruneWebStreamCache() {
+  const now = Date.now();
+  for (const [key, entry] of webStreamCache) {
+    if (!entry.pending && now - entry.at > 10 * 60 * 1000) webStreamCache.delete(key);
+  }
+  while (webStreamCache.size > 8) {
+    const oldest = webStreamCache.keys().next().value;
+    webStreamCache.delete(oldest);
+  }
+}
+
+/** 旧版官网 DASH/直链取流：合并并发请求并缓存已准备的会话，供启动预取与播放器复用。 */
+function openWebStream(args) {
+  const key = `${args.seriesId}:${args.itemId}:${args.definition || '720p'}`;
+  const hit = webStreamCache.get(key);
+  if (hit) {
+    if (hit.pending) return hit.pending;
+    if (hit.meta && Date.now() - hit.at < 10 * 60 * 1000) return Promise.resolve(hit.meta);
+    webStreamCache.delete(key);
+  }
+  const pending = (async () => {
+    const pi = await api.getPlayInfo(args);
+    const meta = pi.legacy ? await streamServer.openLegacy(pi) : await streamServer.open(pi);
+    playCache.set(key, { pi, at: Date.now() });
+    return meta;
+  })();
+  webStreamCache.set(key, { pending, at: Date.now() });
+  pending.then(
+    (meta) => {
+      const cur = webStreamCache.get(key);
+      if (cur && cur.pending === pending) webStreamCache.set(key, { meta, at: Date.now() });
+      pruneWebStreamCache();
+    },
+    () => {
+      const cur = webStreamCache.get(key);
+      if (cur && cur.pending === pending) webStreamCache.delete(key);
+    }
+  );
+  return pending;
+}
+
+const episodesResolveInflight = new Map();
+const episodesResolvedCache = new Map();
+
+function fallbackEpisodesFromDetail(detail) {
+  const series = detail && detail.series;
+  const vids = series && Array.isArray(series.vid_list) ? series.vid_list.filter(Boolean) : [];
+  if (!vids.length) return null;
+  const total = Math.max(Number(series.episode_cnt) || 0, vids.length);
+  const accRaw = Number(series.accessible) || 0;
+  const playable = accRaw > 0 ? Math.min(accRaw, vids.length) : vids.length;
+  const items = [];
+  for (let i = 0; i < total; i++) {
+    items.push({
+      index: i + 1,
+      episode_no: i + 1,
+      item_id: i < playable ? String(vids[i]) : '',
+      summary: '',
+      cover: '',
+      duration: 0,
+    });
+  }
+  return { source: 'web-fallback', items, firstVid: String(vids[0]), fallback: true };
+}
+
+/**
+ * 解析某部剧可播放分集：App 分集 → 官网分集 → 官网详情 vid_list 兜底。
+ * 启动预取与渲染层首次 api:episodes 共用同一个在途 Promise，避免风控空响应时重复请求。
+ */
+function resolveEpisodesForPlay(seriesId, options = {}) {
+  const sid = String(seriesId || '');
+  if (!sid) return Promise.resolve({ items: [] });
+  const force = !!(options && options.force);
+  if (!force) {
+    const cached = episodesResolvedCache.get(sid);
+    if (cached && Date.now() - cached.at < 20000) return Promise.resolve(cached.result);
+  }
+  const key = sid + (force ? '|force' : '');
+  const existing = episodesResolveInflight.get(key);
+  if (existing) return existing;
+  const task = (async () => {
+    let appRes = null;
+    const appP = appSdk.getEpisodes(sid, options || {})
+      .then((full) => (full && Array.isArray(full.items) && full.items.length ? full : null))
+      .catch((e) => {
+        log(`[app-sdk] episodes failed for ${sid}: ${(e && e.message) || e}`);
+        return null;
+      });
+    let webP = null;
+    let detailP = null;
+    const startFallback = () => {
+      if (!webP) webP = api.getEpisodes(sid).then((w) => (w && Array.isArray(w.items) && w.items.length ? w : null)).catch(() => null);
+      if (!detailP) detailP = api.getDetail(sid).catch(() => null);
+    };
+    // App 分集快时直接返回；超过 250ms 仍未返回则并行拉取官网分集与详情作为兜底
+    const settledEarly = await Promise.race([
+      appP.then(() => true),
+      new Promise((r) => setTimeout(() => r(false), 250)),
+    ]);
+    if (settledEarly) {
+      appRes = await appP;
+      if (appRes) return appRes;
+    }
+    startFallback();
+    if (!settledEarly) appRes = await appP;
+    if (appRes) return appRes;
+    const webRes = await webP;
+    if (webRes) return webRes;
+    const detail = await detailP;
+    const fallback = fallbackEpisodesFromDetail(detail);
+    if (fallback) return fallback;
+    return { items: [] };
+  })();
+  episodesResolveInflight.set(key, task);
+  task.then(
+    (result) => {
+      episodesResolveInflight.delete(key);
+      if (result && Array.isArray(result.items) && result.items.length) {
+        episodesResolvedCache.set(sid, { result, at: Date.now() });
+        if (episodesResolvedCache.size > 60) episodesResolvedCache.delete(episodesResolvedCache.keys().next().value);
+      }
+    },
+    () => episodesResolveInflight.delete(key)
+  );
+  return task;
+}
+
+/**
+ * 启动预取：解析首条推荐剧的首集并立即预热。
+ * App 取流交给独立视频工作进程；官网 DASH/直链在本地流服务提前准备并缓存会话。
+ */
+async function prefetchStartupFirstEpisode(seriesId, definition, feed, item) {
+  const resolved = await resolveEpisodesForPlay(seriesId);
+  const first = resolved && Array.isArray(resolved.items) ? resolved.items.find((e) => e && e.item_id) : null;
+  if (!first) return false;
+  const itemId = String(first.item_id);
+  if (!appSdk.isAppVid(itemId)) {
+    try {
+      const meta = await openWebStream({
+        seriesId,
+        itemId,
+        definition,
+        sessionId: (feed && feed.sessionId) || '',
+        entryId: (item && item.entry_id) || '',
+        duration: 0,
+      });
+      log(`[startup] prefetched web stream ${itemId} of ${seriesId}: ${meta && meta.mode}`);
+      return true;
+    } catch (e) {
+      log(`[startup] web stream prefetch failed for ${seriesId}: ${(e && e.message) || e}`);
+      return false;
+    }
+  }
+  const ok = await appSdk.prewarm(itemId, definition);
+  log(`[startup] prefetched first episode ${itemId} of ${seriesId}: ${ok}`);
+  return ok;
 }
 
 function log(...args) {
@@ -289,6 +492,17 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('maximize', () => sendToAll('window:maximized', true));
   mainWindow.on('unmaximize', () => sendToAll('window:maximized', false));
+  mainWindow.on('close', (e) => {
+    if (quitting) return;
+    const settings = store ? store.getSettings() : {};
+    if (settings.closeAction !== 'exit') {
+      const t = ensureTray();
+      if (t) {
+        e.preventDefault();
+        mainWindow.hide();
+      }
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
     // 隐藏的官网搜索/登录窗口不是用户可见窗口，主窗口关闭时一并清理并退出，避免后台残留
@@ -330,7 +544,22 @@ function registerIpc() {
     return true;
   });
 
-  handle('api:feed', (count, cursor) => api.getFeed(count || 10, cursor || {}));
+  handle('api:feed', async (count, cursor) => {
+    const c = cursor || {};
+    const hasCursor = c && c.sessionId && c.requestId;
+    if (!hasCursor && startupFeedPromise) {
+      const p = startupFeedPromise;
+      startupFeedPromise = null;
+      try {
+        const feed = await p;
+        if (feed && Array.isArray(feed.items) && feed.items.length) {
+          log(`[startup] feed cache hit: first=${feed.items[0] && feed.items[0].series_id} count=${feed.items.length}`);
+          return feed;
+        }
+      } catch (_) {}
+    }
+    return api.getFeed(count || 10, c);
+  });
   handle('api:creators', (seriesId) => appContent.creatorList(seriesId));
   handle('api:creatorProfile', (userId) => appContent.creatorProfile(userId));
   handle('api:creatorWorks', (userId, options) => appContent.creatorWorks(userId, options || {}));
@@ -351,15 +580,7 @@ function registerIpc() {
     }
   });
   handle('api:detail', (seriesId) => api.getDetail(seriesId));
-  handle('api:episodes', async (seriesId, options) => {
-    try {
-      const full = await appSdk.getEpisodes(seriesId, options || {});
-      if (full && full.items && full.items.length) return full;
-    } catch (e) {
-      log(`[app-sdk] episodes failed for ${seriesId}: ${(e && e.message) || e}`);
-    }
-    return api.getEpisodes(seriesId);
-  });
+  handle('api:episodes', async (seriesId, options) => resolveEpisodesForPlay(seriesId, options || {}));
   handle('api:rank', (board, page) => api.getRank(board || 'hot-drama', page || 1));
   handle('api:category', (route, page, sub) => api.getCategory(route || 'real-drama', page || 1, sub || ''));
   handle('api:comments', (args) => api.getComments(args || {}));
@@ -506,12 +727,11 @@ function registerIpc() {
       const info = await appSdk.preparePlayback(args.itemId, args.definition, {
         durationHint: args.duration || 0,
       });
-      return await streamServer.openLocalFile(info.filePath, info);
+      // 与启动预取/预加载共享同一个解析任务时，补回本次播放请求携带的时长兜底
+      const meta = info && !Number(info.duration) && Number(args.duration) ? { ...info, duration: Number(args.duration) } : info;
+      return await streamServer.openLocalFile(meta.filePath, meta);
     }
-    const pi = await api.getPlayInfo(args);
-    const meta = pi.legacy ? await streamServer.openLegacy(pi) : await streamServer.open(pi);
-    playCache.set(`${args.seriesId}:${args.itemId}:${args.definition}`, { pi, at: Date.now() });
-    return meta;
+    return await openWebStream(args);
   });
   handle('stream:prewarm', async (args) => {
     if (!args || !appSdk.isAppVid(args.itemId)) return false;
@@ -532,6 +752,9 @@ function registerIpc() {
     }
   });
   handle('stream:close', (sessionId) => {
+    for (const [key, entry] of webStreamCache) {
+      if (entry && entry.meta && entry.meta.sessionId === sessionId) webStreamCache.delete(key);
+    }
     streamServer.closeSession(sessionId);
     return true;
   });
@@ -583,7 +806,26 @@ function registerIpc() {
   });
 
   handle('settings:get', () => store.getSettings());
-  handle('settings:set', (patch) => store.setSettings(patch));
+  handle('settings:set', (patch) => {
+    const saved = store.setSettings(patch);
+    if (patch && patch.closeAction === 'exit') destroyTray();
+    return saved;
+  });
+
+  handle('update:status', () => updater.getStatus());
+  handle('update:check', async (options) => {
+    const o = options || {};
+    return updater.check({ silent: !!o.silent, autoDownload: !!o.autoDownload });
+  });
+  handle('update:download', async () => updater.download());
+  handle('update:apply', async () => {
+    const res = await updater.apply();
+    setTimeout(() => {
+      quitting = true;
+      app.quit();
+    }, 900);
+    return res;
+  });
 
   handle('favorites:get', () => store.getFavorites());
   handle('favorites:add', (entry) => store.addFavorite(entry));
@@ -602,10 +844,7 @@ function registerIpc() {
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-  }
+  showMainWindow();
 });
 
 app.whenReady().then(async () => {
@@ -614,8 +853,21 @@ app.whenReady().then(async () => {
     api = new HongguoAPI({ dataDir: DATA_DIR });
     const workerPath = path.join(__dirname, '..', '..', 'assets', 'decrypt-worker.txt');
     appSdk.init(DATA_DIR);
-    // 播放设备注册约需 1 秒，与窗口创建/首页加载并行预热，首集起播不再等待
-    appSdk.warmPlaybackDevice().catch((e) => log('[app-sdk] playback device warmup failed: ' + (e && e.message)));
+    // 独立视频工作进程：取流/下载/解密离开主线程，并在进程启动时各自预热播放设备身份
+    const workersStarted = appSdk.startVideoWorkers(DATA_DIR, { log });
+    if (!workersStarted) {
+      appSdk.warmPlaybackDevice().catch((e) => log('[app-sdk] playback device warmup failed: ' + (e && e.message)));
+    }
+    const packagedInstallDir = app.isPackaged ? path.dirname(app.getPath('exe')) : (process.env.HONGGUO_UPDATE_INSTALL_DIR || '');
+    updater.init({
+      dataDir: DATA_DIR,
+      log,
+      onStatus: (st) => sendToAll('update:status', st),
+      currentVersion: app.getVersion(),
+      installDir: packagedInstallDir,
+      exeName: app.isPackaged ? path.basename(app.getPath('exe')) : 'HongGuoDesktop.exe',
+      platform: process.platform,
+    });
     streamServer = new StreamServer({ workerPath, log });
     await streamServer.start();
     downloads = new DownloadManager({
@@ -656,6 +908,29 @@ app.whenReady().then(async () => {
     });
     registerIpc();
     createWindow();
+    // 启动即开始预取首条推荐流与首集视频数据，与窗口渲染并行；渲染层首次 api:feed 复用同一请求
+    const warmDef = ['720p', '480p', '360p'].includes(store.getSettings().definition) ? store.getSettings().definition : '720p';
+    startupFeedPromise = api.getFeed(10, {}).then((feed) => {
+      const first = feed && Array.isArray(feed.items) ? feed.items[0] : null;
+      if (first && first.series_id) {
+        log(`[startup] feed prefetch first=${first.series_id} count=${feed.items.length}`);
+        prefetchStartupFirstEpisode(String(first.series_id), warmDef, feed, first).catch(() => {});
+      }
+      return feed;
+    }).catch((e) => {
+      log('[startup] feed prefetch failed: ' + ((e && e.message) || e));
+      return null;
+    });
+    // 延迟自动检测更新，避免抢占启动阶段带宽与上游请求
+    updateTimer = setTimeout(() => {
+      updateTimer = null;
+      try {
+        const st = store.getSettings();
+        if (st.autoUpdate !== false) {
+          updater.check({ silent: true, autoDownload: st.autoDownloadUpdate !== false }).catch(() => {});
+        }
+      } catch (_) {}
+    }, 4500);
     // 旧版升级上来的登录态：自动用现有 Cookie 建立可写的账号云端会话
     if (store.getProfile()) {
       ensureCloudSession()
@@ -689,6 +964,12 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (updateTimer) {
+    clearTimeout(updateTimer);
+    updateTimer = null;
+  }
+  try { appSdk.stopVideoWorkers(); } catch (_) {}
+  destroyTray();
   shutdownAux();
 });
 

@@ -1,0 +1,14 @@
+{
+  "version": "1.10.0",
+  "tag": "v1.10.0",
+  "notes": "云更新（GitHub Release / 国内镜像测速 / SHA256 校验 / 解压差异对比 / 重启替换）；独立视频工作进程池与启动预取首集；关闭窗口可选常驻托盘或直接退出",
+  "published_at": "2026-12-25T16:10:00Z",
+  "assets": {
+    "win-x64": {
+      "name": "HongGuoDesktop-1.10.0-win-x64.zip",
+      "size": 191552133,
+      "sha256": "a43eaec1a5bcf1de06d0dd718e9674d9c15c2b6bf200b5efd128ba7ed698b05b",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.10.0/HongGuoDesktop-1.10.0-win-x64.zip"
+    }
+  }
+}
