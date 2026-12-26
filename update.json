@@ -1,14 +1,14 @@
 {
-  "version": "1.11.7",
-  "tag": "v1.11.7",
-  "notes": "新增可云端更新的用户协议（每次协议版本更新后客户端重新弹窗要求勾选同意，后台可在线编辑、版本自动 +1）；新增“检测到更新”全局弹窗（展示版本与更新说明、下载进度、稍后再说与立即重启更新）；后台设备管理显示每台设备累计使用次数；设置 → 帮助与反馈新增“错误诊断”页面，含 10 类常见问题处理步骤、诊断摘要复制与一键带日志反馈。",
-  "published_at": "2026-12-26T06:28:16Z",
+  "version": "1.11.8",
+  "tag": "v1.11.8",
+  "notes": "修复播放页面全屏或普通模式下控制条自动隐藏后，左下角剧集介绍信息与右侧竖排操作栏（点赞、收藏、评论、声音、暂停/播放、全屏）未同步隐藏的问题；现在悬浮信息与控制条一起淡出并禁用点击，移动鼠标或操作时同步恢复显示。",
+  "published_at": "2026-12-26T06:53:39Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.7-win-x64.zip",
-      "size": 185970027,
-      "sha256": "0c21685650cc688b4fe4fb1b6789414b326b6dd7b7a0c7d64053884a28a5edae",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.7/HongGuoDesktop-1.11.7-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.8-win-x64.zip",
+      "size": 185970009,
+      "sha256": "5341c55ecc87a0383f396f081c464e4e109e39fed899bd58f961d89a484ec254",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.8/HongGuoDesktop-1.11.8-win-x64.zip"
     }
   }
 }

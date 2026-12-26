@@ -6887,6 +6887,19 @@ body[data-theme="card"] .me-recent-bar {
   pointer-events: none;
 }
 
+/* 左下剧集介绍与右侧操作栏跟随控制条一起隐藏，控制条恢复时再出现 */
+.player-view.controls-hidden .player-info {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(10px);
+}
+
+.player-view.controls-hidden .player-rail {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(10px);
+}
+
 #btn-episodes.active {
   background: rgba(255, 59, 78, 0.22);
   color: #fff;
@@ -8227,7 +8240,7 @@ body[data-theme="card"] .me-recent-bar {
   align-items: flex-start;
   gap: 9px;
   text-align: left;
-  transition: width 0.22s ease;
+  transition: width 0.22s ease, opacity 0.22s ease, transform 0.22s ease;
 }
 
 .player-info .short-title {
