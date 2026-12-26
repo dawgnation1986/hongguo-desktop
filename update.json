@@ -1,14 +1,14 @@
 {
-  "version": "1.12.1",
-  "tag": "v1.12.1",
-  "notes": "多人影院稳定性与界面重做：修复网页端退出后重进/查询房间、晚加入观众一直连接中、全屏后暂停无法继续；房主异常退出后保留房间与账号/本机记录并可重开恢复；修复更新弹窗 \\uXXXX 编码；重做播放器侧栏、桌面多人影院页与网页端界面，进度条不再压住右侧面板。",
-  "published_at": "2026-12-26T15:14:31Z",
+  "version": "1.12.2",
+  "tag": "v1.12.2",
+  "notes": "多人影院网页端改为本地加载片源，只同步房主操作，彻底移除 WebRTC 推画面；修复切集卡死与刷新黑屏；重做桌面端与网页端红果主站风格 UI。",
+  "published_at": "2026-12-26T17:00:44Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.1-win-x64.zip",
-      "size": 186004236,
-      "sha256": "c09d79a5175658503cf3bd19d62e0a6aee05c21143b473439064cc4911bc0071",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.1/HongGuoDesktop-1.12.1-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.2-win-x64.zip",
+      "size": 206051850,
+      "sha256": "fc5e767a12752964b026adb3a7b9d5a4609814a8332a29efda5178eb55ce7af9",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.2/HongGuoDesktop-1.12.2-win-x64.zip"
     }
   }
 }

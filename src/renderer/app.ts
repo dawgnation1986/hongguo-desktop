@@ -400,7 +400,7 @@
       hostPushPending: false,
       hostLastPush: 0,
       guest: { lastSeq: 0, lastPlaying: null as any, lastIndex: -1, lastApplyAt: 0, pendingSeek: 0, applying: false },
-      rtc: { peers: new Map(), captureStream: null as any, supported: !!(window as any).RTCPeerConnection, lastError: '', lastErrorAt: 0 },
+      rtc: { peers: new Map(), captureStream: null as any, needsBroadcast: false, supported: !!(window as any).RTCPeerConnection, lastError: '', lastErrorAt: 0 },
       create: {
         query: '', searchLoading: false, searchItems: [] as any[], picks: [] as any[], picksLoading: false, picksLoaded: false,
         selected: null as any, selectedBase: null as any, episodes: [] as any[], epIndex: 0, episodesLoading: false,
@@ -4765,6 +4765,18 @@
       if (watchIsHostInPlayer()) watchScheduleHostPush(120);
       else if (watchIsGuestControlled()) setTimeout(() => { if (watchIsGuestControlled()) watchApplyGuestState(false); }, 100);
     });
+    v.addEventListener('loadeddata', () => {
+      if (watchIsHostInPlayer()) {
+        watchScheduleHostPush(100);
+        watchResumeHostBroadcast();
+      }
+    });
+    v.addEventListener('playing', () => {
+      if (watchIsHostInPlayer()) {
+        watchScheduleHostPush(100);
+        watchResumeHostBroadcast();
+      }
+    });
     v.addEventListener('pause', () => {
       if (watchIsHostInPlayer()) watchScheduleHostPush(120);
       else if (watchIsGuestControlled()) {
@@ -5357,6 +5369,7 @@
     const p = state.player;
     if (!p) return;
     const token = ++p.loadToken;
+    watchOnHostMediaReload();
     p.meta = null;
     state.danmakuLayer.clear();
     state.danmakuLayer.setItems([]);
@@ -6177,10 +6190,10 @@
       <div class="page-head">
         <div>
           <h1 class="page-title">多人影院</h1>
-          <p class="page-sub">创建一间放映厅，邀请朋友用浏览器或桌面客户端一起看短剧：同步播放、聊天室、4 位房间码、可选密码与固定成员名单，房主意外掉线后房间也会保留。</p>
+          <p class="page-sub">创建放映厅或输入房间码加入，与朋友同步观看同一部短剧。</p>
         </div>
         <div class="watch-head-actions">
-          <span class="watch-online-dot"></span><span class="watch-head-note">房间由云端同步</span>
+          <span class="watch-online-dot"></span><span class="watch-head-note">跨端同步已开启</span>
         </div>
       </div>
       ${W.notice ? `<div class="watch-notice">${ICON('info')}<span>${esc(W.notice)}</span><button class="link-btn" type="button" data-action="watch-clear-notice">知道了</button></div>` : ''}
@@ -6189,7 +6202,7 @@
         <section class="watch-card watch-create-card">
           <div class="wc-head"><div class="wc-step">1</div><div><h2>创建放映厅</h2><p>选择短剧和分集，设置房间码、密码、人数与成员名单</p></div></div>
           <div class="wc-section">
-            <div class="wc-label"><span>放映内容</span>${selected ? `<span class="wc-label-note">浏览器观众看到的是房主客户端推送的实时画面</span>` : ''}</div>
+            <div class="wc-label"><span>放映内容</span>${selected ? `<span class="wc-label-note">浏览器观众会在本地加载片源，只同步你的播放操作</span>` : ''}</div>
             ${contentPicker}
           </div>
           <div class="wc-section">
@@ -6227,7 +6240,7 @@
               ? watchJoinPreviewHTML()
               : `<div class="watch-join-empty">
                   <div class="wje-ico">${ICON('users')}</div>
-                  <p>朋友打开邀请链接后，可以直接在浏览器里加入并观看房主推送的画面；<br>安装桌面客户端的朋友，在同一部剧的「多人影院」输入房间码即可跟随同步。</p>
+                  <p>朋友打开邀请链接后，可以直接在浏览器里加入并播放同一片源，播放、暂停、进度、倍速和选集跟随房主；<br>安装桌面客户端的朋友，在同一部剧的「多人影院」输入房间码即可跟随同步。</p>
                   <div class="watch-join-tips">
                     <span><b>房间码</b>4 位数字，适合口头或群聊发送</span>
                     <span><b>邀请链接</b>浏览器免安装加入，也可发给桌面端好友</span>
@@ -6260,98 +6273,121 @@
     const roster = Array.isArray(r.roster) ? r.roster : [];
     const cover = r.cover || series.cover || '';
     const memberCount = (W.members || []).length || r.active_count || 1;
+    const maxMembers = r.max_members || 6;
     const inviteCard = isHost
-      ? `<section class="watch-card watch-invite-card">
-          <div class="wc-label"><span>邀请朋友加入</span><span class="wc-label-note">浏览器打开链接可直接加入；桌面端输入房间码加入</span></div>
-          <div class="watch-code-row">
-            <div class="watch-code-box">
-              <div class="wcb-label">房间码</div>
-              <div class="wcb-value" id="watch-lobby-code">${esc(W.code)}</div>
-              <button class="btn small ghost" type="button" data-action="watch-copy-code">${ICON('check')}<span>复制房间码</span></button>
+      ? `<section class="wl2-panel wl2-invite">
+          <header class="wl2-head">
+            <div>
+              <h2>邀请好友</h2>
+              <p>${roster.length ? `指定成员房间 · 仅名单内的 ${roster.length} 位成员可以加入` : `公开房间 · 拿到链接或房间码的人都可以加入，最多 ${maxMembers} 人`}</p>
             </div>
-            <div class="watch-pwd-box">
-              <div class="wcb-label">房间密码</div>
-              <div class="wcb-value ${W.password ? '' : 'none'}" id="watch-lobby-pwd">${W.password ? esc(W.password) : '未设置'}</div>
-              ${W.password ? `<button class="btn small ghost" type="button" data-action="watch-copy-password">${ICON('check')}<span>复制密码</span></button>` : '<span class="wcb-note">凭链接或房间码直接加入</span>'}
+          </header>
+          <div class="wl2-codebar">
+            <div class="wl2-stat wl2-stat-code">
+              <span class="wl2-k">房间码</span>
+              <div class="wl2-code-wrap">
+                <strong class="wl2-code" id="watch-lobby-code">${esc(W.code)}</strong>
+                <button class="wl2-mini" type="button" data-action="watch-copy-code">复制</button>
+              </div>
+            </div>
+            <div class="wl2-stat">
+              <span class="wl2-k">房间密码</span>
+              <div class="wl2-code-wrap">
+                <span class="wl2-val ${W.password ? '' : 'is-none'}" id="watch-lobby-pwd">${W.password ? esc(W.password) : '未设置'}</span>
+                ${W.password ? '<button class="wl2-mini" type="button" data-action="watch-copy-password">复制</button>' : '<span class="wl2-subtle">无需密码</span>'}
+              </div>
+            </div>
+            <div class="wl2-stat wl2-stat-limit">
+              <span class="wl2-k">人数上限</span>
+              <div class="wl2-code-wrap"><span class="wl2-val">${maxMembers} 人</span></div>
             </div>
           </div>
-          <div class="watch-invite-link-row">
-            <input id="watch-invite-url" class="wc-input" readonly value="${esc(W.inviteUrl)}" aria-label="邀请链接" />
-            <button class="btn primary" type="button" data-action="watch-copy-invite">${ICON('link')}<span>复制邀请链接</span></button>
-            <button class="btn ghost" type="button" data-action="watch-copy-invite-text">${ICON('share')}<span>复制邀请文案</span></button>
-            <button class="btn ghost" type="button" data-action="watch-open-invite">${ICON('external')}<span>浏览器打开</span></button>
-            <button class="btn ghost" type="button" data-action="watch-refresh-invite" title="生成新链接，旧链接立即失效">${ICON('refresh')}<span>刷新链接</span></button>
+          <div class="wl2-link-block">
+            <label class="wl2-k" for="watch-invite-url">邀请链接</label>
+            <div class="wl2-link-field">
+              <input id="watch-invite-url" class="wc-input" readonly value="${esc(W.inviteUrl)}" aria-label="邀请链接" />
+              <button class="btn primary wl2-copy-link" type="button" data-action="watch-copy-invite"><span class="ms" aria-hidden="true">link</span><span>复制链接</span></button>
+            </div>
           </div>
-          <div class="watch-roster-note">
-            ${
-              roster.length
-                ? `${ICON('lock')}<span>指定成员（${roster.length} 人）：${roster.map((n) => `<b>${esc(n)}</b>`).join('、')}。只有这些昵称可以加入，其他昵称会被拒绝。</span>`
-                : `${ICON('users')}<span>公开加入：任何拿到邀请链接或房间码的人都可以加入，人数上限 ${r.max_members || 6} 人（含房主）。</span>`
-            }
-          </div>
-        </section>`
-      : `<section class="watch-card watch-guest-note">
-          <div class="wc-label"><span>房间信息</span><span class="watch-pill ${st.cls}">${esc(st.label)}</span></div>
-          <div class="watch-guest-facts">
-            <div><span>房主</span><b>${esc(r.host_name || '房主')}</b></div>
-            <div><span>进入密码</span><b>${r.has_password ? '已设置（加入时已验证）' : '无需密码'}</b></div>
-            <div><span>人数上限</span><b>${r.max_members || 6} 人</b></div>
-            <div><span>房间码</span><b>${esc(W.code)}</b></div>
+          <div class="wl2-link-actions">
+            <button class="wl2-textbtn" type="button" data-action="watch-copy-invite-text">复制邀请文案</button>
+            <span class="wl2-sep-dot">·</span>
+            <button class="wl2-textbtn" type="button" data-action="watch-open-invite">在浏览器打开</button>
+            <span class="wl2-sep-dot">·</span>
+            <button class="wl2-textbtn" type="button" data-action="watch-refresh-invite" title="生成新链接，旧链接立即失效">刷新链接</button>
+            <span class="wl2-inline-note">刷新后旧链接失效</span>
           </div>
           ${
             roster.length
-              ? `<div class="watch-roster-note">${ICON('lock')}<span>本房间为指定成员房间：${roster.map((n) => `<b>${esc(n)}</b>`).join('、')}</span></div>`
+              ? `<div class="wl2-roster"><span class="ms" aria-hidden="true">lock</span><span>指定成员：${roster.map((n) => `<b>${esc(n)}</b>`).join('、')}</span></div>`
               : ''
           }
-          <p class="watch-guest-tip">${ICON('info')}<span>进入放映厅后，你的客户端会打开同一部短剧并自动跟随房主的播放、暂停、进度、倍速与选集；播放控制由房主掌握，你可以在右侧「影院」面板聊天。</span></p>
+        </section>`
+      : `<section class="wl2-panel wl2-invite">
+          <header class="wl2-head">
+            <div>
+              <h2>房间信息</h2>
+              <p>${roster.length ? `指定成员房间 · 共 ${roster.length} 位成员` : `公开房间 · 最多 ${maxMembers} 人`}</p>
+            </div>
+          </header>
+          <div class="wl2-facts">
+            <div class="wl2-fact"><span class="wl2-k">房主</span><b>${esc(r.host_name || '房主')}</b></div>
+            <div class="wl2-fact"><span class="wl2-k">房间码</span><b class="wl2-fact-code">${esc(W.code)}</b></div>
+            <div class="wl2-fact"><span class="wl2-k">进入密码</span><b>${r.has_password ? '已设置' : '无需密码'}</b></div>
+            <div class="wl2-fact"><span class="wl2-k">人数上限</span><b>${maxMembers} 人</b></div>
+          </div>
+          ${roster.length ? `<div class="wl2-roster"><span class="ms" aria-hidden="true">lock</span><span>指定成员：${roster.map((n) => `<b>${esc(n)}</b>`).join('、')}</span></div>` : ''}
+          <p class="wl2-guest-tip">进入放映厅后会自动打开同一部短剧并跟随房主进度。播放控制由房主掌握，可在聊天室与大家交流。</p>
         </section>`;
-    setView(`<div class="page-wrap watch-page watch-lobby-page">
-      <div class="watch-lobby-top">
-        <div class="watch-lobby-cover">${coverTag(cover, 'wl-cover-img')}</div>
-        <div class="watch-lobby-main">
-          <div class="wl-kicker">${isHost ? '你创建的放映厅' : '已加入放映厅'} · 房间码 <b>${esc(W.code)}</b></div>
-          <h1 class="watch-lobby-title">${esc(r.title || r.series_name || '放映厅')}</h1>
-          <div class="wl-sub">${esc(r.series_name || series.name || '')}${r.episode_name ? ` · ${esc(r.episode_name)}` : ''} · 房主 ${esc(r.host_name || '房主')}</div>
-          <div class="watch-pills">
-            <span class="watch-pill ${st.cls}" id="watch-lobby-status-pill">${esc(st.label)}</span>
-            <span class="watch-pill" id="watch-lobby-count-pill">${memberCount} / ${r.max_members || 6} 人</span>
-            <span class="watch-pill">${r.has_password ? '已设密码' : '无密码'}</span>
-            <span class="watch-pill" id="watch-lobby-broadcast-pill">${isHost ? `网页观看 ${watchConnectedPeers()} 人` : '桌面端同步观看'}</span>
+    setView(`<div class="page-wrap watch-page watch-lobby-page wl2-page">
+      <section class="wl2-room">
+        <div class="wl2-cover">${coverTag(cover, 'wl-cover-img')}</div>
+        <div class="wl2-room-main">
+          <div class="wl2-eyebrow">放映厅<span class="wl2-sep">/</span>${isHost ? '我是房主' : '已加入'}</div>
+          <h1 class="wl2-title">${esc(r.title || r.series_name || '放映厅')}</h1>
+          <div class="wl2-sub">${esc(r.series_name || series.name || '')}${r.episode_name ? `<span class="wl2-sep">·</span>${esc(r.episode_name)}` : ''}<span class="wl2-sep">·</span>房主 ${esc(r.host_name || '房主')}</div>
+          <div class="wl2-meta">
+            <span class="wl2-meta-item wl2-meta-status"><span class="watch-pill ${st.cls}" id="watch-lobby-status-pill">${esc(st.label)}</span></span>
+            <span class="wl2-meta-item" id="watch-lobby-count-pill">${memberCount} / ${maxMembers} 人</span>
+            <span class="wl2-meta-item">${r.has_password ? '已设密码' : '无密码'}</span>
+            <span class="wl2-meta-item" id="watch-lobby-broadcast-pill">${isHost ? `网页观看 ${watchConnectedPeers()} 人` : '桌面端同步观看'}</span>
           </div>
         </div>
-        <div class="watch-lobby-actions">
-          <button class="btn primary lg" type="button" data-action="watch-enter-player">${ICON('play')}<span>${isHost ? (r.playing || Number(r.state_seq) > 1 ? '进入放映厅（继续放映）' : '进入放映厅并开始放映') : '进入放映厅（跟随房主）'}</span></button>
-          <button class="btn ghost" type="button" data-action="${isHost ? 'watch-close-room' : 'watch-leave-room'}">${isHost ? '结束放映厅' : '离开房间'}</button>
+        <div class="wl2-room-actions">
+          <button class="btn primary wl2-enter" type="button" data-action="watch-enter-player">${ICON('play')}<span>${isHost ? (r.playing || Number(r.state_seq) > 1 ? '进入放映厅（继续放映）' : '进入放映厅并开始放映') : '进入放映厅（跟随房主）'}</span></button>
+          <button class="wl2-quiet-btn" type="button" data-action="${isHost ? 'watch-close-room' : 'watch-leave-room'}">${isHost ? '结束放映厅' : '离开房间'}</button>
         </div>
-      </div>
+      </section>
       ${W.error ? `<div class="watch-notice error">${ICON('alert')}<span>${esc(W.error)}</span></div>` : ''}
-      <div class="watch-lobby-grid">
-        <div class="watch-lobby-left">
+      <div class="wl2-grid">
+        <div class="wl2-col">
           ${inviteCard}
-          <section class="watch-card watch-members-card">
-            <div class="wc-label"><span>房间成员</span><span class="wc-label-note" id="watch-lobby-members-count">${memberCount} 人在线 · 点击成员卡片右上角可移出捣乱成员</span></div>
-            <div class="watch-member-list" id="watch-lobby-members">${watchMembersHTML()}</div>
+          <section class="wl2-panel wl2-members-panel">
+            <header class="wl2-head wl2-members-head">
+              <div><h2>成员<span class="wl2-count" id="watch-lobby-members-count">${memberCount} 人在线</span></h2></div>
+              ${isHost ? '<span class="wl2-head-hint">非房主成员可移出</span>' : ''}
+            </header>
+            <div class="watch-member-list wl2-member-list" id="watch-lobby-members">${watchMembersHTML()}</div>
           </section>
-          <section class="watch-card watch-help-card">
-            <div class="wc-label"><span>一起看说明</span></div>
-            <ol class="watch-help-list">
-              <li>${isHost ? '你点击「进入放映厅并开始放映」后，播放、暂停、拖动进度、倍速和切换分集都会实时同步给房间成员。' : '房主开始放映后，点击「进入放映厅」，客户端会自动打开同一部短剧并跟随房主的进度。'}</li>
-              <li>浏览器成员打开邀请链接加入后，会在网页里直接观看房主客户端推送的实时画面；网络限制导致网页画面连不上时，改用桌面客户端输入房间码即可。</li>
-              <li>桌面端成员的播放控制会锁定为跟随房主，避免进度错位；音量、全屏和弹幕开关仍由自己掌握。</li>
-              <li>聊天室在房间大厅和播放器右侧「影院」面板都能使用；房主客户端意外退出或断网时，房间会保留并冻结进度，其他成员只会看到「房主暂时离线」。房主重新打开客户端后会自动恢复原房间，再进入放映厅即可继续放映；房间超过 12 小时会自动过期。</li>
-              <li>刷新邀请链接后旧链接立即失效；邀请链接和房间码已经带着全部加入信息，浏览器打开即可，不需要再手动复制房间码。</li>
-            </ol>
-          </section>
+          <details class="wl2-help">
+            <summary><span class="ms wl2-help-chev" aria-hidden="true">expand_more</span><span>使用说明</span><span class="wl2-help-note">同步、网页观看与掉线保留</span></summary>
+            <ul>
+              <li>${isHost ? '开始放映后，播放、暂停、拖动进度、倍速和切换分集都会实时同步给成员。' : '房主开始放映后，进入放映厅即可自动打开同一部短剧并跟随房主进度。'}</li>
+              <li>网页端打开邀请链接后在本地加载片源，只同步房主的播放、暂停、进度、倍速和选集；网络较慢时可以在网址后加 &quality=480p 或 &quality=360p。</li>
+              <li>桌面端成员的控制跟随房主，音量、全屏和弹幕开关由自己掌握。房主意外掉线时房间保留并冻结进度，重新打开客户端会自动恢复，房间 12 小时后过期。</li>
+              <li>刷新邀请链接后旧链接立即失效；邀请链接已包含房间码，浏览器打开即可加入。</li>
+            </ul>
+          </details>
         </div>
-        <section class="watch-card watch-lobby-chat-card">
-          <div class="watch-chat-head">
-            <div><h3>放映厅聊天室</h3><span id="watch-lobby-chat-count">0 条消息</span></div>
-            <span class="watch-role-chip ${isHost ? 'host' : ''}">${isHost ? `${ICON('crown')}我是房主` : '我是成员'}</span>
-          </div>
-          <div id="watch-lobby-chat-list" class="watch-chat-list"></div>
-          <div class="watch-chat-compose">
-            <input id="watch-lobby-chat-input" class="wc-input" maxlength="300" placeholder="和大家说点什么…（回车发送）" autocomplete="off" />
-            <button class="btn primary" type="button" data-action="watch-chat-send">${ICON('send')}<span>发送</span></button>
+        <section class="wl2-panel wl2-chat">
+          <header class="wl2-chat-head">
+            <h2>聊天</h2>
+            <span id="watch-lobby-chat-count">0 条消息</span>
+          </header>
+          <div id="watch-lobby-chat-list" class="watch-chat-list wl2-chat-list"></div>
+          <div class="wl2-compose">
+            <input id="watch-lobby-chat-input" class="wc-input" maxlength="300" placeholder="输入消息，回车发送" autocomplete="off" />
+            <button class="wl2-send" type="button" data-action="watch-chat-send" aria-label="发送消息"><span class="ms" aria-hidden="true">send</span><span>发送</span></button>
           </div>
         </section>
       </div>
@@ -6375,7 +6411,7 @@
           <span class="wm-avatar">${esc(initial)}</span>
           <div class="wm-info">
             <div class="wm-name">${esc(m.name || '成员')}${m.role === 'host' ? `<span class="wm-tag gold">${ICON('crown')}房主</span>` : ''}${isMe ? '<span class="wm-tag">我</span>' : ''}</div>
-            <div class="wm-sub"><span class="wm-dot ${m.online === false ? '' : 'on'}"></span>${m.role === 'host' ? '主控播放' : m.client_type === 'web' ? '网页观众' : '桌面端 · 同步观看'}</div>
+            <div class="wm-sub"><span class="wm-dot ${m.online === false ? '' : 'on'}"></span>${m.role === 'host' ? '在线 · 主控播放' : m.client_type === 'web' ? '在线 · 网页端' : '在线 · 桌面端'}</div>
           </div>
           ${isHost && m.role !== 'host' ? `<button class="wm-kick" type="button" data-action="watch-kick" data-member-id="${esc(String(m.id))}" title="移出放映厅">移出</button>` : ''}
         </div>`;
@@ -6386,7 +6422,7 @@
   function watchChatItemsHTML() {
     const W = state.watch;
     const msgs = W.messages || [];
-    if (!msgs.length) return `<div class="watch-chat-empty">还没有人说话，发条消息打个招呼吧</div>`;
+    if (!msgs.length) return `<div class="watch-chat-empty">还没有消息</div>`;
     return msgs
       .map((m) => {
         if (m.kind === 'system' || Number(m.member_id) === 0) {
@@ -6425,7 +6461,7 @@
     if (sideEl && sideEl.dataset.html !== html) { sideEl.innerHTML = html; sideEl.dataset.html = html; }
     const list = W.members || [];
     const mc = $('#watch-lobby-members-count');
-    if (mc) mc.textContent = `${list.length} 人在线 · 点击成员卡片右上角可移出捣乱成员`;
+    if (mc) mc.textContent = `${list.length} 人在线`;
     const sc = $('#ps-room-members-count');
     if (sc) sc.textContent = `${list.length} 人在线`;
     const sub = $('#ps-room-sub');
@@ -6532,7 +6568,7 @@
       W.room = { ...prev, ...(res.room || {}), series: W.series || (res.room && res.room.series) || prev.series };
       if (res.room && Array.isArray(res.room.members)) W.members = res.room.members;
       watchAppendMessages(res.messages || []);
-      if (W.role === 'host') watchHandleHostSignals(res.signals || []);
+      // 网页端已改为本地加载片源，只同步房主操作；房主端不再处理旧版 WebRTC 推流信令，避免占用带宽推送画面。
       if (state.page === 'watch') watchUpdateLobbyDOM();
       if (state.page === 'player' && state.player) {
         syncPlayerWatchUI();
@@ -7170,8 +7206,9 @@
     if (W.inPlayer && rtc.peers && rtc.peers.size && rtc.captureStream) {
       const live = rtc.captureStream.getVideoTracks().some((t) => t.readyState === 'live');
       if (!live) {
-        for (const id of Array.from(rtc.peers.keys())) watchBroadcastClosePeer(id, false);
+        for (const id of Array.from(rtc.peers.keys())) watchBroadcastClosePeer(id, true);
         rtc.captureStream = null;
+        rtc.needsBroadcast = true;
       }
     }
     if (W.hostPushBusy) { W.hostPushPending = true; return; }
@@ -7310,8 +7347,17 @@
     }
     if (v.readyState < 2 || !v.videoWidth) return null;
     try {
-      const stream = v.captureStream();
+      const stream = typeof v.captureStream === 'function' ? v.captureStream(30) : null;
       if (!stream || !stream.getVideoTracks().length) return null;
+      stream.getVideoTracks().forEach((track) => {
+        try { track.contentHint = 'motion'; } catch (_) {}
+        try {
+          track.applyConstraints({ width: { ideal: v.videoWidth }, height: { ideal: v.videoHeight }, frameRate: { ideal: 30, max: 30 } }).catch(() => {});
+        } catch (_) {}
+      });
+      stream.getAudioTracks().forEach((track) => {
+        try { track.contentHint = 'music'; } catch (_) {}
+      });
       rtc.captureStream = stream;
       return stream;
     } catch (e) {
@@ -7337,6 +7383,48 @@
     });
   }
 
+  function watchOnHostMediaReload() {
+    const W = state.watch;
+    const rtc = W && W.rtc;
+    if (!rtc || W.role !== 'host' || !W.inPlayer) return;
+    rtc.needsBroadcast = true;
+    const ids = Array.from(rtc.peers.keys());
+    for (const id of ids) watchBroadcastClosePeer(Number(id), true);
+    if (rtc.captureStream) {
+      try { rtc.captureStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); } catch (_) {}
+      rtc.captureStream = null;
+    }
+  }
+
+  function watchResumeHostBroadcast() {
+    const W = state.watch;
+    const rtc = W && W.rtc;
+    if (!rtc || !rtc.needsBroadcast || W.role !== 'host' || !W.inPlayer) return;
+    const v = els.video;
+    if (!v || v.readyState < 2 || !v.videoWidth || !state.player || !state.player.meta) return;
+    rtc.needsBroadcast = false;
+    const ids = new Set<number>();
+    (W.members || []).forEach((m) => {
+      if (m && m.online !== false && m.role !== 'host' && m.client_type === 'web') ids.add(Number(m.id));
+    });
+    rtc.peers.forEach((_p, id) => ids.delete(Number(id)));
+    ids.forEach((id) => { if (id) watchBroadcastViewerReady(id); });
+  }
+
+  function watchTuneVideoSender(pc) {
+    try {
+      const sender = pc.getSenders().find((s) => s && s.track && s.track.kind === 'video');
+      if (!sender || typeof sender.getParameters !== 'function') return;
+      const params = sender.getParameters();
+      if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+      params.encodings[0].maxBitrate = 4500000;
+      params.encodings[0].maxFramerate = 30;
+      try { params.degradationPreference = 'maintain-resolution'; } catch (_) {}
+      const ret = sender.setParameters(params);
+      if (ret && ret.catch) ret.catch(() => {});
+    } catch (_) {}
+  }
+
   async function watchBroadcastViewerReady(viewerId) {
     const W = state.watch;
     const id = Number(viewerId) || 0;
@@ -7351,6 +7439,7 @@
     }
     const stream = watchGetCaptureStream(id);
     if (!stream) return;
+    rtc.needsBroadcast = false;
     let pc;
     try { pc = new RTCPeerConnection(WATCH_ICE_SERVERS); } catch (_) {
       watchSendStreamError(id, '当前房主客户端无法建立网页直播连接，请让朋友用桌面客户端加入观看。');
@@ -7387,6 +7476,7 @@
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      watchTuneVideoSender(pc);
       await watchWaitIceComplete(pc, 1200);
       if (peer.closed || rtc.peers.get(id) !== peer) return;
       peer.offerSent = true;
@@ -7479,6 +7569,7 @@
       try { rtc.captureStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); } catch (_) {}
       rtc.captureStream = null;
     }
+    rtc.needsBroadcast = false;
   }
 
   /* ---------- 多人影院 IPC 调用封装（保留错误码与固定名单） ---------- */
@@ -7582,8 +7673,18 @@
             </div>`;
           })
           .join('')
-      : `<div class="watch-record-empty">还没有放映厅记录。创建或加入一次放映厅后，这里会保留记录；就算客户端意外退出，重新打开也能恢复上次的放映厅。</div>`;
-    return `<section class="watch-card watch-records-card">
+      : '';
+    if (!items.length) {
+      return `<section class="watch-card watch-records-card wl2-empty-records">
+        <div class="wl2-empty-rec">
+          <span class="wl2-empty-ico"><span class="ms" aria-hidden="true">history</span></span>
+          <span class="wl2-empty-title">我的放映厅记录</span>
+          <span class="wl2-empty-desc">暂无记录。创建或加入放映厅后自动保存在本机，登录红果账号后同步到账号。</span>
+          <button class="wl2-mini-btn" type="button" data-action="watch-load-records" ${state.watch.recordsLoading ? 'disabled' : ''}>${state.watch.recordsLoading ? '读取中…' : '刷新记录'}</button>
+        </div>
+      </section>`;
+    }
+    return `<section class="watch-card watch-records-card wl2-records-has">
       <div class="wc-label"><span>我的放映厅记录</span><span class="wc-label-note">${watchAccountId() ? '已绑定当前红果账号，同时保存在本机' : '保存在本机。登录红果账号后会同步到账号记录'}</span>
         <button class="btn small ghost" type="button" data-action="watch-load-records" ${state.watch.recordsLoading ? 'disabled' : ''}>${state.watch.recordsLoading ? '读取中…' : '刷新记录'}</button>
       </div>
@@ -7733,7 +7834,7 @@
     if (pill) pill.classList.toggle('hidden', !inRoom);
     if (!inRoom) return;
     const st = watchStatusMeta();
-    const connectedPeers = W.role === 'host' ? watchConnectedPeers() : 0;
+    const connectedPeers = W.role === 'host' ? watchWebMemberCount() : 0;
     const statusText = W.role === 'host'
       ? (W.room.playing ? '房主同步中' : '房主已暂停')
       : (W.room.host_online === false ? '房主离线' : W.room.playing ? '跟随房主放映中' : '等待房主播放');
@@ -7753,13 +7854,17 @@
     if (tipText) tipText.textContent = watchRoomTipText(W.role === 'host');
   }
 
+  function watchWebMemberCount() {
+    const W = state.watch;
+    return (W.members || []).filter((m) => m && m.client_type === 'web' && m.online !== false).length;
+  }
+
   function watchRoomTipText(isHost) {
     const W = state.watch;
     const r = W.room || {};
-    const connectedPeers = isHost ? watchConnectedPeers() : 0;
     const roster = Array.isArray(r.roster) ? r.roster : [];
     if (isHost) {
-      return `你是房主，播放、暂停、进度、倍速与选集会每 1 秒同步给成员${connectedPeers ? `；当前有 ${connectedPeers} 位网页观众正在观看直播。` : '。浏览器观众加入后会自动开始网页直播。'}`;
+      return '你是房主，播放、暂停、进度、倍速与选集会每 1 秒同步给成员。浏览器观众打开邀请链接后会在本地加载同一片源，只跟随你的播放操作。';
     }
     return `正在跟随房主同步播放，播放控制由房主掌握。${r.has_password ? '本房间已设置进入密码。' : ''}${roster.length ? ` 指定成员：${roster.map((n) => esc(n)).join('、')}。` : ''}`;
   }
@@ -7770,28 +7875,32 @@
     if (!r) return '';
     const isHost = W.role === 'host';
     const st = watchStatusMeta();
-    const connectedPeers = isHost ? watchConnectedPeers() : 0;
-    const roster = Array.isArray(r.roster) ? r.roster : [];
+    const connectedPeers = isHost ? watchWebMemberCount() : 0;
     return `<div class="ps-room">
       <div class="ps-room-head">
         <div class="ps-room-head-main">
-          <div class="ps-room-title">${ICON('theater')}<span>放映厅 ${esc(W.code)}</span><span class="watch-pill ${st.cls} ps-room-status">${esc(st.label)}</span></div>
+          <div class="ps-room-title">
+            <span class="ms" aria-hidden="true">theater_comedy</span>
+            <span>放映厅</span>
+            <button class="ps-room-code" type="button" data-action="watch-copy-code" title="复制房间码"><b>${esc(W.code)}</b><span class="ms" aria-hidden="true">content_copy</span></button>
+            <span class="watch-pill ${st.cls} ps-room-status">${esc(st.label)}</span>
+          </div>
           <div class="ps-room-sub" id="ps-room-sub">${esc(r.title || r.series_name || '放映厅')} · ${(W.members || []).length}/${r.max_members || 6} 人</div>
         </div>
         <div class="ps-room-head-actions">
-          <button class="btn small ghost" type="button" data-action="watch-copy-code">${ICON('link')}<span>复制码</span></button>
-          <button class="btn small ghost ps-room-leave" type="button" data-action="watch-leave-room">${isHost ? '结束房间' : '离开房间'}</button>
+          ${isHost ? `<span class="ps-room-peers" title="房间内网页端观众数"><span class="ms" aria-hidden="true">cast</span>${connectedPeers}</span>` : ''}
+          <button class="ps-room-leave" type="button" data-action="watch-leave-room">${isHost ? '结束房间' : '离开房间'}</button>
         </div>
       </div>
       <div class="ps-room-tip ${isHost ? 'host' : ''}">
-        ${ICON(isHost ? 'crown' : 'info')}
+        <span class="ms" aria-hidden="true">${isHost ? 'campaign' : 'info'}</span>
         <span id="ps-room-tip-text">${esc(watchRoomTipText(isHost))}</span>
       </div>
       <div class="ps-room-section-title"><span>聊天室</span><span id="ps-room-chat-count">0 条</span></div>
       <div class="ps-room-chat" id="ps-room-chat-list"></div>
       <div class="ps-room-compose">
         <input id="ps-room-chat-input" class="ps-room-input" maxlength="300" placeholder="说点什么…（回车发送）" autocomplete="off" />
-        <button class="btn small primary" type="button" data-action="watch-chat-send-side">${ICON('send')}<span>发送</span></button>
+        <button class="ps-room-send" type="button" data-action="watch-chat-send-side" aria-label="发送消息"><span class="ms" aria-hidden="true">send</span></button>
       </div>
       <div class="ps-room-section-title"><span>房间成员</span><span id="ps-room-members-count">${(W.members || []).length} 人在线</span></div>
       <div class="ps-room-members" id="ps-room-members">${watchMembersHTML()}</div>

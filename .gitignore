@@ -7,3 +7,5 @@ data/
 vendor/ffmpeg.exe
 
 build/
+
+e2e-tmp/
