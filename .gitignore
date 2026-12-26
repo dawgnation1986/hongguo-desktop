@@ -1,0 +1,19 @@
+# 本地部署配置（含数据库账号密码，禁止提交）
+config.php
+
+# 运行时生成的文件
+storage/*
+!storage/.gitkeep
+*.log
+.fuse*
+
+# 备份与临时文件
+*.bak
+*.swp
+*~
+.DS_Store
+node_modules/
+
+# 文档中的大体积抓取中间产物
+docs/rea-home-evidence.json
+docs/rea-home-summary.json
