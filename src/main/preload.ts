@@ -128,6 +128,7 @@ contextBridge.exposeInMainWorld('hongguo', {
   app: {
     info: () => call('app:info'),
     openDataDir: () => call('app:openDataDir'),
+    quit: () => call('app:quit'),
   },
   update: {
     status: () => call('update:status'),
@@ -142,6 +143,8 @@ contextBridge.exposeInMainWorld('hongguo', {
     feedbackList: (force) => call('site:feedbackList', !!force),
     submitFeedback: (payload) => call('site:submitFeedback', payload || {}),
     markRead: (id) => call('site:markRead', Number(id) || 0),
+    agreement: (force) => call('site:agreement', !!force),
+    acceptAgreement: (version) => call('site:acceptAgreement', Number(version) || 0),
     repair: () => call('site:repair'),
     onUpdate: (cb) => subscribe('site:update', cb),
   },

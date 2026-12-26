@@ -1,14 +1,14 @@
 {
-  "version": "1.11.6",
-  "tag": "v1.11.6",
-  "notes": "默认采集更完整的设备与运行时诊断数据（CPU/内存/显示器/显卡概要/磁盘/网络/电源/进程占用/窗口状态），反馈表单新增默认不勾选的两个复选框，可附带完整设备信息与最近 10 分钟运行日志（app.log、update-apply.log），服务端与后台支持存储和折叠查看。",
-  "published_at": "2026-12-26T06:25:00Z",
+  "version": "1.11.7",
+  "tag": "v1.11.7",
+  "notes": "新增可云端更新的用户协议（每次协议版本更新后客户端重新弹窗要求勾选同意，后台可在线编辑、版本自动 +1）；新增“检测到更新”全局弹窗（展示版本与更新说明、下载进度、稍后再说与立即重启更新）；后台设备管理显示每台设备累计使用次数；设置 → 帮助与反馈新增“错误诊断”页面，含 10 类常见问题处理步骤、诊断摘要复制与一键带日志反馈。",
+  "published_at": "2026-12-26T06:28:16Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.6-win-x64.zip",
-      "size": 185956796,
-      "sha256": "473c25ea9cd87e78bd75942e0e5b661dce2da54cd89cf917955b4e892105ace7",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.6/HongGuoDesktop-1.11.6-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.7-win-x64.zip",
+      "size": 185970027,
+      "sha256": "0c21685650cc688b4fe4fb1b6789414b326b6dd7b7a0c7d64053884a28a5edae",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.7/HongGuoDesktop-1.11.7-win-x64.zip"
     }
   }
 }

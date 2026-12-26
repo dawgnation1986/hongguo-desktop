@@ -35,6 +35,11 @@
     return n + ' B';
   }
 
+  function fmtSiteTime(v) {
+    const str = String(v || '').replace('T', ' ').trim();
+    return str ? str.slice(0, 16) : '-';
+  }
+
   function fmtCount(v) {
     const n = Number(v);
     if (!Number.isFinite(n)) return String(v || '');
@@ -307,8 +312,13 @@
     },
     settingsSection: 'playback',
     settingsDraft: null,
+    settingsFeedbackTab: 'feedback',
     themePreview: null,
     site: { deviceId: '', deviceInfo: null, unread: 0, items: [], feedbacks: [], loading: false, error: '' },
+    agreement: { version: 0, title: '', content: '', updated_at: '', acceptedVersion: 0, accepted: false, acceptedAt: '', source: '' },
+    agreementModal: null as any,
+    updateDialogVersion: '',
+    updateDismissedVersion: '',
     siteDetail: null as any,
     appInfo: { version: '1.0.0', dataDir: '', platform: '' },
     history: [],
@@ -454,6 +464,44 @@
       node.classList.remove('show');
       node._removeTimer = setTimeout(() => node.remove(), 260);
     }, life);
+  }
+
+  async function copyText(text) {
+    const value = String(text || '');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function diagnosticSummaryText() {
+    const u = state.update || {};
+    const ag = state.agreement || {};
+    const updateLine = `${u.phase || 'idle'}${u.latestVersion ? `（最新 v${u.latestVersion}）` : ''}${u.error ? ` - ${u.error}` : ''}`;
+    return [
+      '红果短剧桌面版诊断摘要',
+      `客户端版本: v${state.appInfo.version || '未知'}`,
+      `运行平台: ${state.appInfo.platform || 'unknown'}`,
+      `设备 ID: ${(state.site && state.site.deviceId) || '未注册'}`,
+      `数据目录: ${state.appInfo.dataDir || '未知'}`,
+      `更新状态: ${updateLine}`,
+      `用户协议: ${ag.version ? `v${ag.version} ${ag.accepted ? '已同意' : '待重新同意'}` : '尚未获取'}`,
+    ].join('\n');
   }
 
   function imgUrl(url) {
@@ -5861,6 +5909,89 @@
     state.update = { ...state.update, ...st };
     refreshUpdatePill();
     refreshUpdateBlock();
+    if (state.updateDialogVersion) renderUpdateDialog();
+    maybeShowUpdateDialog();
+  }
+
+  /* ---------------- 检测到更新弹窗 ---------------- */
+
+  function maybeShowUpdateDialog() {
+    const u = state.update || {};
+    const latest = String(u.latestVersion || '').trim();
+    const phase = u.phase || '';
+    if (!latest || !$('#update-dialog-root')) return;
+    if (state.updateDialogVersion) return;
+    if (state.updateDismissedVersion === latest) return;
+    if (!['available', 'downloading', 'verifying', 'extracting', 'comparing', 'ready'].includes(phase)) return;
+    if (phase === 'ready' && u.plan && u.plan.previewOnly) return;
+    state.updateDialogVersion = latest;
+    renderUpdateDialog();
+  }
+
+  function closeUpdateDialog(dismiss = false) {
+    const u = state.update || {};
+    if (dismiss && u.latestVersion) state.updateDismissedVersion = String(u.latestVersion);
+    state.updateDialogVersion = '';
+    const root = $('#update-dialog-root');
+    if (root) root.innerHTML = '';
+  }
+
+  function renderUpdateDialog() {
+    const root = $('#update-dialog-root');
+    if (!root) return;
+    if (!state.updateDialogVersion) { root.innerHTML = ''; return; }
+    const u = state.update || {};
+    const phase = u.phase || 'available';
+    const latest = String(u.latestVersion || state.updateDialogVersion || '');
+    const current = String(u.currentVersion || state.appInfo.version || '');
+    const pct = Math.max(0, Math.min(100, progressPercent(u.progress)));
+    const headTitle = phase === 'available' ? `发现新版本 v${latest}`
+      : phase === 'downloading' ? `正在下载新版本 v${latest}`
+      : phase === 'verifying' || phase === 'extracting' || phase === 'comparing' ? `正在准备新版本 v${latest}`
+      : phase === 'ready' ? `新版本 v${latest} 已准备就绪`
+      : phase === 'error' ? `新版本 v${latest} 更新遇到问题`
+      : phase === 'applying' ? `正在重启并更新到 v${latest}`
+      : `检测到新版本 v${latest}`;
+    const kicker = phase === 'available' ? '检测到更新'
+      : phase === 'ready' ? '更新已就绪'
+      : phase === 'error' ? '更新失败'
+      : '新版本可用';
+    const notes = String(u.notes || '').split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 12);
+    const notesHtml = notes.length ? `<div class="update-dialog-notes"><h4>更新内容</h4>${notes.map((line) => `<p>${esc(line)}</p>`).join('')}</div>` : '';
+    let stateHtml = '';
+    if (phase === 'downloading') {
+      stateHtml = `<div class="update-progress update-dialog-progress"><div class="update-progress-bar"><span style="width:${pct}%"></span></div><div class="update-meta">${pct}% · ${esc(fmtSize(u.downloaded || 0))} / ${esc(fmtSize(u.total || 0))}${u.speed ? ` · ${esc(fmtSize(u.speed))}/s` : ''}${u.mirror ? ` · ${esc(u.mirror)}` : ''}</div></div><p class="update-dialog-tip">更新包会在后台继续下载，下载完成后会提示你重启并更新。</p>`;
+    } else if (phase === 'verifying' || phase === 'extracting' || phase === 'comparing') {
+      stateHtml = `<div class="update-progress update-dialog-progress"><div class="update-progress-bar indeterminate"><span></span></div><div class="update-meta">${esc(updateStatusText(u))}</div></div>`;
+    } else if (phase === 'ready') {
+      const plan = u.plan || null;
+      const changed = plan && typeof plan.changed === 'number' ? plan.changed : (plan && Array.isArray(plan.changed) ? plan.changed.length : 0);
+      stateHtml = `<div class="update-dialog-ready">${ICON('check')}<div><b>更新包已下载并通过 SHA256 校验</b><span>${plan ? `共 ${esc(String(plan.total || 0))} 个文件，其中 ${esc(String(changed))} 个文件有变化${plan.changedBytes ? `（约 ${esc(fmtSize(plan.changedBytes))}）` : ''}` : '重启后将替换有变化的文件'}${u.mirror ? ` · 线路：${esc(u.mirror)}` : ''}</span></div></div>`;
+    } else if (phase === 'error') {
+      stateHtml = `<div class="update-error update-dialog-error">${esc(u.error || '更新失败，请稍后重试')}</div>`;
+    } else if (phase === 'applying') {
+      stateHtml = `<div class="update-dialog-tip">应用即将退出，独立更新进程会完成文件替换并自动启动新版本。</div>`;
+    }
+    let actions = '';
+    if (phase === 'ready' && !(u.plan && u.plan.previewOnly)) {
+      actions = `<button class="btn ghost" data-action="update-dialog-dismiss">稍后再说</button><button class="btn primary" data-action="update-dialog-apply">${ICON('check')}<span>立即重启更新</span></button>`;
+    } else if (phase === 'available' || phase === 'error') {
+      actions = `<button class="btn ghost" data-action="update-dialog-dismiss">稍后再说</button><button class="btn primary" data-action="update-dialog-download">${ICON('download')}<span>${phase === 'error' ? '重试下载' : '立即下载更新'}</span></button>`;
+    } else if (phase === 'applying') {
+      actions = `<button class="btn ghost" disabled>正在应用更新…</button>`;
+    } else {
+      actions = `<button class="btn ghost" data-action="update-dialog-settings">${ICON('refresh')}<span>查看更新设置</span></button><button class="btn ghost" data-action="update-dialog-dismiss">${phase === 'ready' ? '稍后再说' : '后台继续，先关闭'}</button>`;
+    }
+    root.innerHTML = `<div class="update-dialog-mask"></div>
+      <div class="update-dialog" role="dialog" aria-modal="true" aria-label="${esc(headTitle)}">
+        <div class="update-dialog-head">
+          <div><span class="update-dialog-kicker">${esc(kicker)}</span><h2>${esc(headTitle)}</h2><p class="update-dialog-version"><span>当前版本 v${esc(current)}</span><i>→</i><b>v${esc(latest)}</b>${u.publishedAt ? `<span class="muted"> · ${esc(fmtSiteTime(u.publishedAt))}</span>` : ''}</p></div>
+          <button class="icon-btn" data-action="update-dialog-dismiss" title="稍后再说">${ICON('close')}</button>
+        </div>
+        <div class="update-dialog-body">${stateHtml}${notesHtml}</div>
+        <div class="update-dialog-foot">${actions}</div>
+      </div>`;
+    injectIcons(root);
   }
 
   const SETTINGS_SECTIONS = [
@@ -5870,7 +6001,7 @@
     { key: 'storage', label: '下载与存储', desc: 'ffmpeg 与本地数据目录', icon: 'download' },
     { key: 'startup', label: '启动与后台', desc: '关闭行为与启动预取', icon: 'shorts' },
     { key: 'update', label: '更新与修复', desc: '自动更新、镜像与启动修复', icon: 'refresh' },
-    { key: 'feedback', label: '反馈与通知', desc: '问题建议、设备信息与通知', icon: 'comment' },
+    { key: 'feedback', label: '帮助与反馈', desc: '错误诊断、问题反馈与通知', icon: 'comment' },
     { key: 'about', label: '关于软件', desc: '版本信息与使用说明', icon: 'info' },
   ];
 
@@ -6053,6 +6184,14 @@
   }
 
   function settingsFeedbackHtml() {
+    const tab = state.settingsFeedbackTab === 'diagnostics' ? 'diagnostics' : 'feedback';
+    return `<div class="fb-subtabs">
+        <button class="fb-subtab ${tab === 'feedback' ? 'active' : ''}" data-action="feedback-tab" data-tab="feedback">${ICON('comment')}<span>问题反馈</span></button>
+        <button class="fb-subtab ${tab === 'diagnostics' ? 'active' : ''}" data-action="feedback-tab" data-tab="diagnostics">${ICON('info')}<span>错误诊断</span></button>
+      </div>` + (tab === 'diagnostics' ? settingsDiagnosticsHtml() : settingsFeedbackFormHtml());
+  }
+
+  function settingsFeedbackFormHtml() {
     const st = state.site || {};
     const unread = Number(st.unread) || 0;
     return `<div class="settings-card">
@@ -6075,7 +6214,126 @@
     </div>`;
   }
 
+  function settingsDiagnosticsHtml() {
+    const st = state.site || {};
+    const u = state.update || {};
+    const ag = state.agreement || {};
+    const deviceId = st.deviceId || '正在注册…';
+    const version = state.appInfo.version || '未知';
+    const dataDir = state.appInfo.dataDir || '未知';
+    const phaseText = u.phase === 'checking' ? '正在检查更新' : u.phase === 'available' ? `发现新版本 v${u.latestVersion || ''}` : u.phase === 'downloading' ? `正在下载更新 ${progressPercent(u.progress)}%` : u.phase === 'ready' ? `v${u.latestVersion || ''} 已准备就绪` : u.phase === 'latest' ? `已是最新版本${u.latestVersion ? ' v' + u.latestVersion : ''}` : u.phase === 'error' ? `更新检查失败：${u.error || '未知错误'}` : '尚未检查更新';
+    const agreementText = ag.version ? `v${ag.version}（${ag.accepted ? '已同意' : '待重新同意'}）` : '尚未获取';
+    const issues = [
+      {
+        tag: '播放',
+        title: '播放一直加载，或提示“上游本次没有返回片源（空响应）”',
+        symptom: '画面停在加载圈，或黑屏提示上游本次没有返回片源（空响应）。',
+        steps: ['先等 3 到 5 秒，部分片源需要重新换线路取流。', '返回上一页重新进入，或切到下一集再切回来，触发重新取流。', '换一部剧试播，判断是单部剧还是整体网络问题。', '到 设置 → 更新与修复 检查并更新到最新版本。', '多部剧持续超过 10 分钟仍失败：到本页点“带日志去反馈”，写明剧名、集数和出现时间。'],
+      },
+      {
+        tag: '画面',
+        title: '有声音没画面、黑屏或花屏',
+        symptom: '进度条在走、有声音，但画面全黑、卡住或出现色块。',
+        steps: ['在播放器右下角把清晰度切到 720P 或 480P 再试。', '退出全屏重新进入播放页；仍异常就完全退出客户端后重开。', '关闭录屏、游戏加加等占用显卡的程序；更新显卡驱动。', '到本页点“带日志去反馈”，并勾选“附带完整设备信息”和“附带最近 10 分钟日志”。'],
+      },
+      {
+        tag: '更新',
+        title: '自动更新失败、下载卡住，或重启后版本没变',
+        symptom: '更新进度停在某个百分比；提示重启更新后版本号仍是旧的；提示“上次重启更新未完成”。',
+        steps: ['进入 设置 → 更新与修复，查看当前状态和错误原因。', '把更新线路切换为“官网更新通道（不跳 GitHub）”或“GitHub 直连”后重试。', '确认安装盘剩余空间不少于 500MB，关闭占用文件的程序后再更新。', '若提示上次更新未完成：打开数据目录查看 update-apply.log 的最后几行。', '仍失败：下载完整安装包解压覆盖到安装目录，保留 data 目录；再到本页带日志反馈。'],
+      },
+      {
+        tag: '登录',
+        title: '登录失败、验证码收不到或扫码没反应',
+        symptom: '点击获取验证码提示失败，或二维码一直不刷新、扫码后没有登录成功。',
+        steps: ['确认系统日期和时间准确，时间偏差会导致接口签名失败。', '切换网络（关闭或更换代理）后重新打开登录弹窗。', '验证码和 App 扫码两种方式交替尝试；取消后重新发起登录。', '反馈时只写失败提示、发生时间和运营商，不要发送验证码、密码或完整手机号。'],
+      },
+      {
+        tag: '加载',
+        title: '首页、搜索或详情页加载失败',
+        symptom: '页面空白、提示网络异常，或一直显示加载中。',
+        steps: ['检查本机网络；如果开了代理或 VPN，先关闭再重试。', '等待 1 到 2 分钟后点刷新，或先切到热播榜/分类浏览。', '搜索失败时缩短关键词，不要输入整句或特殊符号。', '反馈时写明页面名称和屏幕上的完整错误文案。'],
+      },
+      {
+        tag: '同步',
+        title: '观看历史、收藏或点赞没有同步',
+        symptom: '本机记录与账号里的记录不一致，换设备看不到最新进度。',
+        steps: ['到 我的主页 确认账号已登录且登录态没有过期。', '检查“云端进度同步”开关是否开启。', '点击“补传本机历史”，把最近记录上传到账号。', '退出账号后重新登录；反馈时说明是哪一项不同步、发生在什么时间。'],
+      },
+      {
+        tag: '下载',
+        title: '下载失败或找不到下载文件',
+        symptom: '下载任务显示失败，或下载完成后找不到文件。',
+        steps: ['到 设置 → 下载与存储 检查 ffmpeg 路径和下载目录。', '确认数据目录所在磁盘有足够空间。', '在 下载管理 删除失败任务后重新下载。', '点击下载管理里的“打开文件夹”查看文件；反馈时写明剧名与集数。'],
+      },
+      {
+        tag: '启动',
+        title: '客户端打不开、闪退或界面空白',
+        symptom: '双击图标没反应、启动后立刻退出，或窗口一片空白。',
+        steps: ['重启电脑后再试；检查任务管理器里是否残留旧进程。', '确认数据目录可写、没有被安全软件拦截。', '保留 data 目录，下载完整安装包重新解压覆盖安装目录。', '仍无法启动：不要删除 data 目录，把 data/app.log 最后一段和 update-apply.log 一起反馈。'],
+      },
+      {
+        tag: '提示',
+        title: '检测到更新的弹窗怎么处理',
+        symptom: '客户端启动或检查更新时弹出“发现新版本”。',
+        steps: ['弹窗会显示当前版本、新版本号和更新说明。', '点“立即下载更新”开始下载；已开启自动下载时会自动在后台准备。', '不想马上更新点“稍后再说”，本次运行期间不再重复弹出，可随时到 设置 → 更新与修复 更新。', '下载完成后在弹窗或更新设置里点“重启并更新”。'],
+      },
+      {
+        tag: '协议',
+        title: '用户协议弹窗为什么又出现了',
+        symptom: '启动客户端时再次弹出用户协议，或每次启动都出现同一个版本。',
+        steps: ['用户协议由云端下发，管理员发布新版本后，客户端在启动或每 10 分钟检查时会重新弹出，需要重新勾选同意，这是正常机制。', '同意记录保存在数据目录的 agreement-state.json，请不要删除或清理它。', '想再次查看当前协议：到 设置 → 关于软件 → 查看完整协议。', '如果版本号没有变化却每次都弹，检查数据目录是否只读或被清理软件还原。'],
+      },
+    ];
+    return `<div class="settings-card diag-hero">
+      <div class="diag-hero-head"><div><h3>错误诊断</h3><p>遇到问题先按下面的顺序自查；大多数播放、登录和更新问题可以在 1 分钟内定位或解决。</p></div><span class="diag-badge">${ICON('info')}<span>诊断指南</span></span></div>
+      <div class="diag-summary">
+        <div><small>设备 ID</small><code>${esc(deviceId)}</code></div>
+        <div><small>客户端版本</small><span>v${esc(version)}</span></div>
+        <div><small>更新状态</small><span>${esc(phaseText)}</span></div>
+        <div><small>用户协议</small><span>${esc(agreementText)}</span></div>
+        <div class="full"><small>数据目录</small><code>${esc(dataDir)}</code></div>
+      </div>
+      <div class="diag-actions"><button class="btn primary" data-action="diagnostics-to-feedback">${ICON('comment')}<span>带日志去反馈</span></button><button class="btn ghost" data-action="diagnostics-copy">${ICON('check')}<span>复制诊断摘要</span></button><button class="btn ghost" data-action="open-datadir">${ICON('folder')}<span>打开数据目录</span></button></div>
+    </div>
+    <div class="settings-card diag-card">
+      <div class="settings-card-head"><h3>先做这三步</h3><p>排查任何问题前，先确认基础环境是否正常</p></div>
+      <div class="diag-quick">
+        <div><b>1. 检查网络</b><span>确认能正常打开官网 <code>hg.miyuku.dpdns.org</code>，必要时关闭代理或 VPN。</span></div>
+        <div><b>2. 检查更新</b><span>到 设置 → 更新与修复 查看版本状态，旧版本的问题通常已在新版本修复。</span></div>
+        <div><b>3. 重启客户端</b><span>完全退出后重新打开，释放可能卡住的播放、下载或更新任务。</span></div>
+      </div>
+    </div>
+    <div class="settings-card diag-card">
+      <div class="settings-card-head"><h3>出现了哪些问题，该怎么办</h3><p>按现象找到对应条目，照着步骤逐项处理</p></div>
+      <div class="diag-issues">${issues.map((it, i) => `<div class="diag-issue">
+        <div class="diag-issue-head"><span class="diag-tag">${esc(it.tag)}</span><strong>${i + 1}. ${esc(it.title)}</strong></div>
+        <div class="diag-symptom"><b>现象：</b>${esc(it.symptom)}</div>
+        <ol class="diag-steps">${it.steps.map((st) => `<li>${esc(st)}</li>`).join('')}</ol>
+      </div>`).join('')}</div>
+    </div>
+    <div class="settings-card diag-card">
+      <div class="settings-card-head"><h3>怎么反馈最有效</h3><p>信息越完整，问题定位越快；只提交必要信息即可</p></div>
+      <ol class="diag-steps diag-feedback-steps">
+        <li><b>复现一次并记下时间：</b>写清楚是几点出现的，是第一次打开就失败，还是播放几分钟后失败。</li>
+        <li><b>写清位置和操作步骤：</b>例如“从观看记录进入《剧名》第 12 集，播放 20 秒后提示空响应”，比只写“看不了”更容易定位。</li>
+        <li><b>贴上页面上的完整提示：</b>直接复制错误文案；如果是登录问题，只写失败提示，不要发验证码、密码或完整手机号。</li>
+        <li><b>勾选诊断附件：</b>在本页点“带日志去反馈”会自动切到问题反馈并勾选“附带最近 10 分钟日志”；如果涉及黑屏、花屏、闪退或更新失败，再手动勾选“附带完整设备信息”。</li>
+        <li><b>留在本机等回复：</b>反馈提交后工单会生成，处理进展和回复通过通知中心铃铛推送；也可以在“我的反馈记录”里查看状态。</li>
+      </ol>
+      <div class="diag-note">默认采集的设备与运行时数据仅用于诊断：包含系统与硬件参数、显卡概要、显示器、磁盘、网卡、电源状态和进程占用。完整设备信息与最近 10 分钟日志只有你在反馈表单中勾选后才会随反馈一起提交。</div>
+    </div>
+    <div class="settings-card diag-card">
+      <div class="settings-card-head"><h3>反馈之后去哪里看回复</h3><p>不需要一直守着反馈页</p></div>
+      <div class="diag-quick diag-quick-2">
+        <div><b>通知中心</b><span>有回复时右上角铃铛会显示未读数字，点击通知可查看回复内容与原反馈。</span></div>
+        <div><b>我的反馈记录</b><span>在“问题反馈”标签下方可查看每条反馈的处理状态、回复内容与提交时间。</span></div>
+      </div>
+    </div>`;
+  }
+
   function settingsAboutHtml() {
+    const ag = state.agreement || {};
     return `<div class="settings-card about-settings-card">
       <div class="about-brand-row"><img src="../../assets/icon.png" alt="" /><div><div class="about-title">红果短剧桌面版</div><div class="about-version">v${esc(state.appInfo.version || '1.0.0')} · Electron 原生桌面客户端</div></div></div>
       <p class="about-p">自绘界面 + 原生数据层的非官方桌面客户端，不加载官网页面。支持沉浸刷剧、完整分集、云端收藏与观看进度同步、弹幕评论、离线下载、多线程预取、自动更新、通知铃铛与一键反馈。接口与内容版权归平台所有，仅供个人学习研究使用。</p>
@@ -6086,6 +6344,15 @@
         <div><small>更新来源</small><span>GitHub Release + 官网接口 + 国内镜像测速</span></div>
       </div>
       <div class="settings-inline-actions"><button class="btn ghost small" data-action="update-check">${ICON('refresh')}<span>检查更新</span></button><button class="btn ghost small" data-action="open-datadir">${ICON('folder')}<span>打开数据目录</span></button></div>
+    </div>
+    <div class="settings-card agreement-about-card">
+      <div class="settings-card-head settings-card-head-row"><div><h3>用户协议</h3><p>协议由云端下发；管理员发布新版本后，客户端在启动或定时检查时会再次弹出，需要重新同意后才能继续使用。</p></div><button class="btn ghost small" data-action="open-agreement">${ICON('info')}<span>查看完整协议</span></button></div>
+      <div class="about-grid">
+        <div><small>当前协议版本</small><span id="about-agreement-version">${ag.version ? `v${esc(String(ag.version))}` : '加载中…'}</span></div>
+        <div><small>最近更新</small><span id="about-agreement-time">${ag.version ? esc(fmtSiteTime(ag.updated_at)) : '-'}</span></div>
+        <div><small>同意状态</small><span id="about-agreement-state">${ag.version ? (ag.accepted ? '已同意当前版本' : '待重新同意') : '-'}</span></div>
+        <div><small>协议更新方式</small><span>云端版本号变化后自动重新弹出</span></div>
+      </div>
     </div>`;
   }
 
@@ -6243,6 +6510,108 @@
       }
     } catch (e) {
       showToast('反馈提交失败：' + ((e && e.message) || '请检查网络后重试'), 'error');
+    }
+  }
+
+  /* ---------------- 用户协议（云端版本 + 重新同意） ---------------- */
+
+  function syncAboutAgreementDom() {
+    if (state.page !== 'settings' || state.settingsSection !== 'about') return;
+    const ag = state.agreement || {};
+    const ver = $('#about-agreement-version');
+    const time = $('#about-agreement-time');
+    const st = $('#about-agreement-state');
+    if (ver) ver.textContent = ag.version ? `v${ag.version}` : '加载中…';
+    if (time) time.textContent = ag.version ? fmtSiteTime(ag.updated_at) : '-';
+    if (st) st.textContent = ag.version ? (ag.accepted ? '已同意当前版本' : '待重新同意') : '-';
+  }
+
+  async function loadAgreementInfo(force = false, show = true) {
+    if (!window.hongguo.site || !window.hongguo.site.agreement) return null;
+    try {
+      const ag = await window.hongguo.site.agreement(!!force);
+      if (!ag || !ag.version || !ag.content) return null;
+      state.agreement = { ...state.agreement, ...ag };
+      syncAboutAgreementDom();
+      if (show) maybeShowAgreement(state.agreement);
+      return state.agreement;
+    } catch (e) {
+      console.warn('load agreement failed', e);
+      return null;
+    }
+  }
+
+  function maybeShowAgreement(ag, opts: any = {}) {
+    if (!ag || !Number(ag.version) || !ag.content) return;
+    const readOnly = !!opts.readOnly;
+    const version = Number(ag.version) || 0;
+    if (!readOnly && ag.accepted) return;
+    const cur = state.agreementModal;
+    if (cur && cur.version === version && !!cur.readOnly === readOnly) return;
+    if (cur && !readOnly && !cur.readOnly && version < Number(cur.version)) return;
+    state.agreementModal = {
+      version,
+      title: ag.title || '红果短剧桌面版用户协议',
+      content: ag.content || '',
+      updated_at: ag.updated_at || '',
+      source: ag.source || '',
+      checked: false,
+      readOnly,
+      busy: false,
+    };
+    renderAgreementModal();
+  }
+
+  function renderAgreementModal() {
+    const root = $('#agreement-root');
+    if (!root) return;
+    const m = state.agreementModal;
+    if (!m) { root.innerHTML = ''; return; }
+    const sourceText = m.readOnly ? '协议全文' : '继续使用前请阅读并同意';
+    const foot = m.readOnly
+      ? `<div class="agreement-foot-row"><span class="agreement-hint">当前版本 v${esc(String(m.version))} · 更新于 ${esc(fmtSiteTime(m.updated_at))}</span><button class="btn primary" data-action="agreement-close">${ICON('check')}<span>关闭</span></button></div>`
+      : `<label class="agreement-check"><input type="checkbox" id="agreement-accept-check" ${m.checked ? 'checked' : ''} ${m.busy ? 'disabled' : ''}/><span>我已阅读并同意《${esc(m.title)}》v${esc(String(m.version))} 的全部内容</span></label>
+        <div class="agreement-foot-row">
+          <span class="agreement-hint">${esc(sourceText)} · 更新于 ${esc(fmtSiteTime(m.updated_at))}</span>
+          <div class="agreement-actions"><button class="btn ghost" data-action="agreement-decline" ${m.busy ? 'disabled' : ''}>不同意并退出</button><button class="btn primary" data-action="agreement-accept" ${m.checked && !m.busy ? '' : 'disabled'}>${m.busy ? '正在保存…' : '同意并继续'}</button></div>
+        </div>`;
+    root.innerHTML = `<div class="agreement-mask"></div>
+      <div class="agreement-modal" role="dialog" aria-modal="true" aria-label="用户协议">
+        <div class="agreement-head">
+          <div class="agreement-head-top"><span class="agreement-badge">${m.readOnly ? '用户协议' : '用户协议更新 / 首次使用'}</span><span class="agreement-ver">v${esc(String(m.version))}</span></div>
+          <h2>${esc(m.title)}</h2>
+          <p>${m.readOnly ? '以下为当前云端下发的完整协议内容' : '协议内容由云端下发，版本更新后需要重新阅读并同意'}</p>
+        </div>
+        <div class="agreement-body">${esc(m.content)}</div>
+        <div class="agreement-foot">${foot}</div>
+      </div>`;
+    const check = $('#agreement-accept-check');
+    if (check) {
+      try { check.focus({ preventScroll: true }); } catch (_) {}
+    }
+  }
+
+  async function acceptAgreementModal() {
+    const m = state.agreementModal;
+    if (!m || m.readOnly || !m.checked || m.busy) return;
+    if (!window.hongguo.site || !window.hongguo.site.acceptAgreement) {
+      showToast('当前环境不支持保存用户协议状态', 'error');
+      return;
+    }
+    m.busy = true;
+    renderAgreementModal();
+    try {
+      const res = await window.hongguo.site.acceptAgreement(m.version);
+      if (res) state.agreement = { ...state.agreement, ...res, accepted: true, acceptedVersion: m.version };
+      else state.agreement = { ...state.agreement, accepted: true, acceptedVersion: m.version };
+      state.agreementModal = null;
+      renderAgreementModal();
+      syncAboutAgreementDom();
+      showToast(`已同意用户协议 v${m.version}`, 'success');
+    } catch (e) {
+      m.busy = false;
+      renderAgreementModal();
+      showToast('保存协议同意状态失败：' + ((e && e.message) || '请重试'), 'error');
     }
   }
 
@@ -6779,6 +7148,40 @@
         return;
       }
       if (action === 'settings-back') { navigateRoot('home'); return; }
+      if (action === 'feedback-tab') {
+        collectSettingsForm();
+        state.settingsFeedbackTab = el.dataset.tab === 'diagnostics' ? 'diagnostics' : 'feedback';
+        renderSettings();
+        if (state.settingsFeedbackTab === 'feedback') loadSiteFeedback(false);
+        return;
+      }
+      if (action === 'diagnostics-to-feedback') {
+        collectSettingsForm();
+        state.settingsFeedbackTab = 'feedback';
+        renderSettings();
+        const typeEl = $('#fb-type');
+        const logsEl = $('#fb-send-logs');
+        if (typeEl) typeEl.value = 'bug';
+        if (logsEl) logsEl.checked = true;
+        const contentEl = $('#fb-content');
+        if (contentEl && contentEl.scrollIntoView) {
+          try { contentEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+          try { contentEl.focus({ preventScroll: true }); } catch (_) {}
+        }
+        showToast('已切到问题反馈并勾选“附带最近 10 分钟日志”', 'info');
+        return;
+      }
+      if (action === 'diagnostics-copy') {
+        const ok = await copyText(diagnosticSummaryText());
+        showToast(ok ? '诊断摘要已复制，可直接粘贴到反馈内容里' : '复制失败，请手动选择文本复制', ok ? 'success' : 'error');
+        return;
+      }
+      if (action === 'open-agreement') {
+        const ag = (await loadAgreementInfo(true, false)) || state.agreement;
+        if (!ag || !ag.content) { showToast('暂时无法获取用户协议，请检查网络后重试', 'error'); return; }
+        maybeShowAgreement(ag, { readOnly: !!ag.accepted });
+        return;
+      }
       if (action === 'feedback-submit') { await submitSiteFeedback(); return; }
       if (action === 'site-refresh') { state.site.error = ''; await loadSiteFeedback(true); return; }
       if (action === 'feedback-open') {
@@ -7219,6 +7622,49 @@
       }
     });
 
+    // 用户协议弹窗
+    const agreementRoot = $('#agreement-root');
+    if (agreementRoot) {
+      agreementRoot.addEventListener('change', (e) => {
+        const t = e.target;
+        if (t && t.id === 'agreement-accept-check' && state.agreementModal) {
+          state.agreementModal.checked = !!t.checked;
+          const btn = agreementRoot.querySelector('[data-action="agreement-accept"]');
+          if (btn) btn.disabled = !t.checked || !!state.agreementModal.busy;
+        }
+      });
+      agreementRoot.addEventListener('click', async (e) => {
+        const el = e.target.closest('[data-action]');
+        if (!el) return;
+        const action = el.dataset.action;
+        if (action === 'agreement-accept') { await acceptAgreementModal(); return; }
+        if (action === 'agreement-close') { state.agreementModal = null; renderAgreementModal(); return; }
+        if (action === 'agreement-decline') {
+          try {
+            if (window.hongguo.app && window.hongguo.app.quit) await window.hongguo.app.quit();
+            else showToast('请手动关闭客户端', 'info');
+          } catch (_) {
+            showToast('请手动关闭客户端', 'info');
+          }
+          return;
+        }
+      });
+    }
+
+    // 检测到更新弹窗
+    const updateDialogRoot = $('#update-dialog-root');
+    if (updateDialogRoot) {
+      updateDialogRoot.addEventListener('click', async (e) => {
+        const el = e.target.closest('[data-action]');
+        if (!el) return;
+        const action = el.dataset.action;
+        if (action === 'update-dialog-dismiss') { closeUpdateDialog(true); return; }
+        if (action === 'update-dialog-settings') { closeUpdateDialog(true); openSettings('update'); return; }
+        if (action === 'update-dialog-download') { await handleSettingsUtilityAction('update-download'); return; }
+        if (action === 'update-dialog-apply') { closeUpdateDialog(true); await handleSettingsUtilityAction('update-apply'); return; }
+      });
+    }
+
     // 图片加载失败占位（捕获阶段）：App 书城/创作者作品的 HEIC 封面失败时回退到官网封面
     document.addEventListener(
       'error',
@@ -7323,9 +7769,19 @@
       if (window.hongguo.site) {
         window.hongguo.site.onUpdate((payload) => {
           applySiteUpdate(payload || {});
+          if (payload && payload.agreement) {
+            state.agreement = { ...state.agreement, ...payload.agreement };
+            syncAboutAgreementDom();
+            maybeShowAgreement(state.agreement);
+          }
         });
         window.hongguo.site.info().then((info) => {
           state.site = { ...state.site, ...(info || {}) };
+          if (info && info.agreement) {
+            state.agreement = { ...state.agreement, ...info.agreement };
+            syncAboutAgreementDom();
+            maybeShowAgreement(state.agreement);
+          }
           updateBellUI();
           refreshSiteNotifications(true);
         }).catch(() => {});
@@ -7399,6 +7855,8 @@
     state.stack = [];
     updateChrome();
     renderPage();
+    // 拉取云端用户协议：首次使用或云端版本更新时弹出，同意后才能继续使用
+    loadAgreementInfo(false, true).catch(() => {});
   }
 
   if (document.readyState === 'loading') {

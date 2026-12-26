@@ -13,6 +13,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { app, screen, powerMonitor, BrowserWindow } = require('electron');
 const recovery = require('./recovery');
+const { DEFAULT_AGREEMENT } = require('./agreement-default');
 
 const SITE_BASE = (process.env.HONGGUO_SITE_URL || 'https://hg.miyuku.dpdns.org').replace(/\/+$/, '');
 const APP_STARTED_AT = Date.now();
@@ -33,6 +34,12 @@ let notificationsBusy = false;
 let feedbackBusy = false;
 let feedbacksLoadedAt = 0;
 let notificationsLoadedAt = 0;
+let agreementCache = null;
+let agreementCheckedAt = 0;
+let agreementBusy = null;
+let lastAgreementInfo = null;
+let lastAgreementVersion = 0;
+let launchUsageReported = false;
 
 function requestJson(apiPath, o = {}) {
   return new Promise((resolve, reject) => {
@@ -554,7 +561,116 @@ function getInfo() {
     loading: state.loading,
     error: state.error,
     updatedAt: state.updatedAt,
+    agreement: lastAgreementInfo || undefined,
   };
+}
+
+/* ---------------- 用户协议（云端下发 + 本地同意记录） ---------------- */
+
+function agreementCacheFile() { return path.join(opts.dataDir || '', 'agreement-cache.json'); }
+function agreementStateFile() { return path.join(opts.dataDir || '', 'agreement-state.json'); }
+
+function normalizeAgreement(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const version = Number(raw.version);
+  const content = String(raw.content || '');
+  const title = String(raw.title || '').trim();
+  if (!version || version < 1 || !title || !content.trim()) return null;
+  return {
+    doc_key: String(raw.doc_key || 'user_agreement'),
+    title,
+    version,
+    content,
+    updated_at: String(raw.updated_at || ''),
+  };
+}
+
+function readAgreementCache() {
+  if (agreementCache) return agreementCache;
+  try {
+    const cached = normalizeAgreement(JSON.parse(fs.readFileSync(agreementCacheFile(), 'utf8')));
+    if (cached) agreementCache = cached;
+  } catch (_) {}
+  return agreementCache;
+}
+
+function loadAgreementState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(agreementStateFile(), 'utf8'));
+    return { version: Number(s && s.version) || 0, acceptedAt: String((s && s.acceptedAt) || '') };
+  } catch (_) {
+    return { version: 0, acceptedAt: '' };
+  }
+}
+
+function saveAgreementState(version) {
+  const data = { version: Number(version) || 0, acceptedAt: new Date().toISOString() };
+  try { fs.writeFileSync(agreementStateFile(), JSON.stringify(data, null, 2), 'utf8'); } catch (e) { opts.log('[site] save agreement state failed: ' + ((e && e.message) || e)); }
+  return data;
+}
+
+function publicAgreementInfo(ag, source) {
+  const st = loadAgreementState();
+  const version = Number(ag && ag.version) || 0;
+  return {
+    ...(ag || {}),
+    source: source || 'cache',
+    acceptedVersion: st.version,
+    acceptedAt: st.acceptedAt,
+    accepted: st.version === version && version > 0 && !!st.acceptedAt,
+  };
+}
+
+async function getAgreement(force = false) {
+  if (!force && lastAgreementInfo && agreementCheckedAt && Date.now() - agreementCheckedAt < 5000) return lastAgreementInfo;
+  if (agreementBusy) return agreementBusy;
+  agreementBusy = (async () => {
+    const previous = readAgreementCache();
+    const prevVersion = lastAgreementVersion || (previous && previous.version) || 0;
+    try {
+      const res = await requestJson('/api.php?action=agreement', { timeoutMs: 6000 });
+      const norm = normalizeAgreement(res && res.agreement);
+      if (!norm) throw new Error('用户协议数据格式无效');
+      agreementCache = norm;
+      agreementCheckedAt = Date.now();
+      try { fs.writeFileSync(agreementCacheFile(), JSON.stringify(norm, null, 2), 'utf8'); } catch (_) {}
+      lastAgreementVersion = norm.version;
+      lastAgreementInfo = publicAgreementInfo(norm, 'cloud');
+      if (prevVersion && prevVersion !== norm.version) {
+        opts.log(`[site] agreement updated ${prevVersion} -> ${norm.version}`);
+        emit();
+      }
+      return lastAgreementInfo;
+    } catch (e) {
+      opts.log('[site] agreement fetch failed: ' + ((e && e.message) || e));
+      const cached = previous;
+      if (cached) {
+        agreementCheckedAt = Date.now();
+        lastAgreementVersion = cached.version;
+        lastAgreementInfo = publicAgreementInfo(cached, 'cache');
+        return lastAgreementInfo;
+      }
+      const fallback = normalizeAgreement(DEFAULT_AGREEMENT);
+      agreementCheckedAt = Date.now();
+      lastAgreementVersion = fallback.version;
+      lastAgreementInfo = publicAgreementInfo(fallback, 'builtin');
+      return lastAgreementInfo;
+    } finally {
+      agreementBusy = null;
+    }
+  })();
+  return agreementBusy;
+}
+
+function acceptAgreement(version) {
+  const v = Number(version) || 0;
+  if (!v) throw new Error('用户协议版本无效');
+  saveAgreementState(v);
+  opts.log(`[site] agreement accepted v${v}`);
+  const current = readAgreementCache() || normalizeAgreement(DEFAULT_AGREEMENT);
+  lastAgreementInfo = publicAgreementInfo(current, lastAgreementInfo ? lastAgreementInfo.source : 'cache');
+  emit();
+  return lastAgreementInfo;
 }
 
 function emit() {
@@ -578,9 +694,12 @@ async function refreshDeviceInfo() {
 
 async function registerDevice() {
   await refreshDeviceInfo();
+  // 本次启动后的首次成功注册才累加使用次数，后续心跳不重复计数；首次失败时下次心跳会继续尝试。
+  const useIncrement = !launchUsageReported;
   try {
-    await requestJson('/api.php?action=device', { method: 'POST', body: { ...deviceInfo, runtime: deviceInfo.runtime, meta: deviceInfo.meta } });
-    opts.log(`[site] device registered ${deviceId} v${deviceInfo.app_version || ''} rss=${(deviceInfo.runtime && deviceInfo.runtime.process_memory && deviceInfo.runtime.process_memory.rss) || 0}`);
+    const res = await requestJson('/api.php?action=device', { method: 'POST', body: { ...deviceInfo, runtime: deviceInfo.runtime, meta: deviceInfo.meta, use_increment: useIncrement } });
+    if (useIncrement) launchUsageReported = true;
+    opts.log(`[site] device registered ${deviceId} v${deviceInfo.app_version || ''} rss=${(deviceInfo.runtime && deviceInfo.runtime.process_memory && deviceInfo.runtime.process_memory.rss) || 0} launches=${(res && res.launch_count) || '-'}`);
   } catch (e) {
     opts.log('[site] device register failed: ' + ((e && e.message) || e));
   }
@@ -756,9 +875,10 @@ function init(config) {
   deviceId = loadOrCreateDeviceId(opts.dataDir);
   // 启动后稍延迟注册，避免抢占首屏播放预取；注册时采集完整设备与运行数据
   setTimeout(() => { registerDevice().then(() => refreshNotifications(true)).catch(() => {}); }, 1800);
+  setTimeout(() => { getAgreement(false).catch(() => {}); }, 1200);
   setTimeout(() => { tick().catch(() => {}); }, 6000);
   if (heartbeatTimer) clearInterval(heartbeatTimer);
-  heartbeatTimer = setInterval(() => { registerDevice().then(() => flushPendingFeedback()).catch(() => {}); }, 10 * 60 * 1000);
+  heartbeatTimer = setInterval(() => { registerDevice().then(() => flushPendingFeedback()).then(() => getAgreement(true)).catch(() => {}); }, 10 * 60 * 1000);
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => { tick().catch(() => {}); }, 60 * 1000);
   try { heartbeatTimer.unref && heartbeatTimer.unref(); pollTimer.unref && pollTimer.unref(); } catch (_) {}
@@ -780,6 +900,8 @@ module.exports = {
   markRead,
   repairNow,
   registerDevice,
+  getAgreement,
+  acceptAgreement,
   getDeviceId: () => deviceId,
   getDeviceInfo: () => deviceInfo,
   // 测试/诊断辅助
@@ -787,4 +909,5 @@ module.exports = {
   _collectFullDeviceInfo: async () => buildFullDeviceInfo(await gatherSnapshot()),
   _readRecentLogs: (minutes) => readRecentLogs(minutes || RECENT_LOG_MINUTES),
   _setOpts: (patch) => { opts = { ...opts, ...(patch || {}) }; },
+  _resetLaunchUsage: () => { launchUsageReported = false; },
 };

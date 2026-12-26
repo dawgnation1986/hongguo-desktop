@@ -628,6 +628,11 @@ function registerIpc() {
   });
   handle('window:isMaximized', () => (mainWindow ? mainWindow.isMaximized() : false));
 
+  handle('app:quit', () => {
+    quitting = true;
+    setTimeout(() => app.quit(), 50);
+    return { ok: true };
+  });
   handle('app:info', () => ({
     version: app.getVersion(),
     dataDir: DATA_DIR,
@@ -913,6 +918,8 @@ function registerIpc() {
   handle('site:feedbackList', (force) => siteSync.refreshFeedbacks(!!force));
   handle('site:submitFeedback', (payload) => siteSync.submitFeedback(payload || {}));
   handle('site:markRead', (id) => siteSync.markRead(id));
+  handle('site:agreement', (force) => siteSync.getAgreement(!!force));
+  handle('site:acceptAgreement', (version) => siteSync.acceptAgreement(Number(version) || 0));
   handle('site:repair', async () => {
     const res = await siteSync.repairNow();
     if (res && res.ok) {
