@@ -163,6 +163,7 @@
   const PAGE_TITLES = {
     shorts: '沉浸刷剧',
     home: '首页推荐',
+    watch: '多人影院',
     discover: 'App 发现',
     search: '搜索短剧',
     rank: '热播榜',
@@ -369,6 +370,44 @@
     catSub: '',
     catPage: 1,
     currentDetail: null,
+    watch: {
+      room: null as any,
+      roomId: 0,
+      series: null as any,
+      role: '',
+      token: '',
+      memberId: 0,
+      memberName: '',
+      code: '',
+      password: '',
+      inviteUrl: '',
+      inviteToken: '',
+      members: [] as any[],
+      messages: [] as any[],
+      lastMessageId: 0,
+      pollTimer: null as any,
+      hostTimer: null as any,
+      pollBusy: false,
+      chatSending: false,
+      notice: '',
+      tab: 'create',
+      inPlayer: false,
+      pendingSideRoom: false,
+      error: '',
+      connError: '',
+      hostPushTimer: null as any,
+      hostPushBusy: false,
+      hostPushPending: false,
+      hostLastPush: 0,
+      guest: { lastSeq: 0, lastPlaying: null as any, lastIndex: -1, lastApplyAt: 0, pendingSeek: 0, applying: false },
+      rtc: { peers: new Map(), captureStream: null as any, supported: !!(window as any).RTCPeerConnection, lastError: '', lastErrorAt: 0 },
+      create: {
+        query: '', searchLoading: false, searchItems: [] as any[], picks: [] as any[], picksLoading: false, picksLoaded: false,
+        selected: null as any, selectedBase: null as any, episodes: [] as any[], epIndex: 0, episodesLoading: false,
+        hostName: '', title: '', noPassword: true, password: '', maxMembers: 6, rosterText: '', creating: false, error: '',
+      },
+      join: { input: '', loading: false, info: null as any, password: '', name: '', error: '', joining: false, lookupCode: '', lookupInvite: '' },
+    },
     player: null,
     msePlayer: null,
     danmakuLayer: null,
@@ -635,6 +674,8 @@
     els.titlebarName.textContent = state.page === 'player' ? '红果短剧 · 正在播放' : `红果短剧 · ${title}`;
     const navKey = state.page === 'detail' ? '' : state.page;
     $$('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === navKey));
+    const watchNav = $('.nav-item[data-nav="watch"]');
+    if (watchNav) watchNav.classList.toggle('has-room', !!(state.watch && state.watch.room));
   }
 
   function navigate(name, params = {}, { push = true } = {}) {
@@ -680,6 +721,7 @@
     const page = state.page;
     if (page === 'shorts') return enterShorts();
     if (page === 'home') return renderHome();
+    if (page === 'watch') return renderWatchPage();
     if (page === 'discover') return renderDiscover();
     if (page === 'search') return renderSearch();
     if (page === 'rank') return renderRank();
@@ -4547,6 +4589,11 @@
   }
 
   function setPlaybackRate(rate, persist = true) {
+    if (persist && watchIsGuestControlled()) {
+      watchGuestDeny();
+      updateSpeedUI(Number(els.video && els.video.playbackRate) || 1);
+      return;
+    }
     const r = Math.min(3, Math.max(0.5, Math.round((Number(rate) || 1) * 100) / 100));
     if (els.video) els.video.playbackRate = r;
     state.settings.playbackRate = r;
@@ -4557,6 +4604,7 @@
       speedSaveTimer = setTimeout(() => {
         window.hongguo.settings.set({ playbackRate: r }).catch(() => {});
       }, 250);
+      if (watchIsHostInPlayer()) watchScheduleHostPush(140);
     }
   }
 
@@ -4646,7 +4694,7 @@
     const next = typeof forceOpen === 'boolean' ? forceOpen : !p.sideOpen;
     p.sideOpen = next;
     if (next) {
-      p.sideTab = tab === 'comments' ? 'comments' : 'eps';
+      p.sideTab = tab === 'room' && state.watch && state.watch.inPlayer && state.watch.room ? 'room' : (tab === 'comments' ? 'comments' : 'eps');
       renderSidePanel();
     }
     syncPlayerSidePanelUI();
@@ -4709,6 +4757,20 @@
       syncDanmakuBox();
     });
     v.addEventListener('resize', syncDanmakuBox);
+    v.addEventListener('play', () => {
+      if (watchIsHostInPlayer()) watchScheduleHostPush(120);
+      else if (watchIsGuestControlled()) setTimeout(() => { if (watchIsGuestControlled()) watchApplyGuestState(false); }, 100);
+    });
+    v.addEventListener('pause', () => {
+      if (watchIsHostInPlayer()) watchScheduleHostPush(120);
+    });
+    v.addEventListener('seeked', () => {
+      if (watchIsHostInPlayer()) watchScheduleHostPush(120);
+      else if (watchIsGuestControlled()) setTimeout(() => { if (watchIsGuestControlled()) watchApplyGuestState(false); }, 80);
+    });
+    v.addEventListener('ended', () => {
+      if (watchIsHostInPlayer()) watchScheduleHostPush(100);
+    });
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(() => syncDanmakuBox());
       ro.observe(els.video);
@@ -4732,6 +4794,7 @@
         const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
         if (Math.abs(delta) < 2) return;
         e.preventDefault();
+        if (watchIsGuestControlled()) { watchGuestDeny(); return; }
         const now = Date.now();
         if (now < playerWheelLock) return;
         playerWheelLock = now + 460;
@@ -4758,15 +4821,20 @@
     v.addEventListener('play', () => wakePlayerControls(true));
     v.addEventListener('pause', () => wakePlayerControls(true));
     v.addEventListener('click', () => {
+      if (watchIsGuestControlled()) { watchGuestDeny(); return; }
       if (state.msePlayer && state.player && state.player.meta) state.msePlayer.toggle();
     });
     v.addEventListener('dblclick', (e) => {
       e.preventDefault();
+      if (watchIsGuestControlled()) { watchGuestDeny(); return; }
       if (state.msePlayer && state.player && state.player.meta) state.msePlayer.toggle();
     });
 
     // 控制按钮
-    $('#btn-play').addEventListener('click', () => state.msePlayer && state.msePlayer.toggle());
+    $('#btn-play').addEventListener('click', () => {
+      if (watchIsGuestControlled()) { watchGuestDeny(); return; }
+      if (state.msePlayer) state.msePlayer.toggle();
+    });
     $('#btn-prev').addEventListener('click', () => switchEpisodeRelative(-1));
     $('#btn-next').addEventListener('click', () => switchEpisodeRelative(1));
     $('#btn-danmaku').addEventListener('click', toggleDanmaku);
@@ -4786,6 +4854,12 @@
     $('#sel-def').addEventListener('change', (e) => {
       const p = state.player;
       if (!p) return;
+      if (watchIsGuestControlled()) {
+        e.target.value = p.definition;
+        e.target.blur();
+        watchGuestDeny();
+        return;
+      }
       const def = e.target.value;
       const t = els.video.currentTime || 0;
       e.target.blur();
@@ -4793,7 +4867,21 @@
     });
     $('#sel-def').addEventListener('blur', () => wakePlayerControls(true));
     $('#btn-download').addEventListener('click', downloadCurrentEpisode);
-    $('#btn-episodes').addEventListener('click', () => togglePlayerSidePanel());
+    $('#btn-episodes').addEventListener('click', () => {
+      if (watchIsGuestControlled()) { watchGuestDeny(); return; }
+      togglePlayerSidePanel();
+    });
+    const roomPillEl = $('#player-room-pill');
+    if (roomPillEl) {
+      roomPillEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!state.watch.room || !state.watch.inPlayer || !state.player) return;
+        const p = state.player;
+        if (p.sideOpen && p.sideTab === 'room') togglePlayerSidePanel(false);
+        else togglePlayerSidePanel(true, 'room');
+        wakePlayerControls(true);
+      });
+    }
     $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
     $('#player-back').addEventListener('click', goBack);
     const playerInfoEl = $('#player-info');
@@ -4830,7 +4918,8 @@
           if (!v.muted && v.volume === 0) v.volume = 0.5;
           updateVolumeUI();
         } else if (action === 'player-playpause') {
-          if (state.msePlayer && p.meta) state.msePlayer.toggle();
+          if (watchIsGuestControlled()) watchGuestDeny();
+          else if (state.msePlayer && p.meta) state.msePlayer.toggle();
         } else if (action === 'player-fullscreen') {
           await toggleFullscreen();
         }
@@ -4863,6 +4952,7 @@
     wrap.addEventListener('pointerdown', (e) => {
       const p = state.player;
       if (!p || !p.meta) return;
+      if (watchIsGuestControlled()) { watchGuestDeny(); return; }
       state.loadingDrag = true;
       wrap.setPointerCapture(e.pointerId);
       seekPreview(ratioFromEvent(e), e.clientX);
@@ -4896,6 +4986,7 @@
     $$('.ps-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!state.player) return;
+        if (btn.dataset.psTab === 'room' && !(state.watch.room && state.watch.inPlayer)) return;
         state.player.sideTab = btn.dataset.psTab;
         $$('.ps-tab').forEach((b) => b.classList.toggle('active', b === btn));
         renderSidePanel();
@@ -4905,10 +4996,29 @@
     // 侧栏选集 / 评论点击
     els.psContent.addEventListener('click', (e) => {
       const btn = e.target.closest(
-        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-comments-scope"], [data-action="player-comment-send"], [data-action="player-episodes-refresh"], [data-action="player-open-detail"]'
+        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-comments-scope"], [data-action="player-comment-send"], [data-action="player-episodes-refresh"], [data-action="player-open-detail"], [data-action="watch-chat-send-side"], [data-action="watch-leave-room"], [data-action="watch-copy-code"], [data-action="watch-kick"]'
       );
       if (!btn || !state.player) return;
       const p = state.player;
+      const watchSideAction = btn.dataset.action || '';
+      if (watchSideAction === 'watch-chat-send-side') { watchChatSendFrom('side'); return; }
+      if (watchSideAction === 'watch-copy-code') { copyText(state.watch.code, '房间码已复制'); return; }
+      if (watchSideAction === 'watch-kick') { watchKickMember(btn.dataset.memberId); return; }
+      if (watchSideAction === 'watch-leave-room') {
+        if (!state.watch.room) return;
+        if (state.watch.role === 'host') {
+          confirmDialog({
+            title: '结束放映厅',
+            text: '结束后所有成员都会退出放映厅，房间码与邀请链接立即失效。',
+            confirmText: '结束放映厅',
+            danger: true,
+            onConfirm: () => { watchLeaveRoom(true); },
+          });
+        } else {
+          watchLeaveRoom(false);
+        }
+        return;
+      }
       if (btn.dataset.action === 'player-episodes-refresh') {
         refreshPlayerEpisodes();
         return;
@@ -4945,6 +5055,7 @@
         return;
       }
       const idx = Number(btn.dataset.epIndex);
+      if (watchIsGuestControlled()) { watchGuestDeny(); return; }
       const freeCount = freeCountFor(p.series, p.episodes);
       if (!p.episodes[idx].item_id || idx + 1 > freeCount) {
         showRestrictedToast(idx + 1, freeCount, !p.episodes[idx].item_id);
@@ -4952,6 +5063,14 @@
       }
       if (idx === p.index && p.meta) return;
       switchEpisode(idx, { startTime: 0, autoplay: true });
+    });
+
+    els.psContent.addEventListener('keydown', (e) => {
+      const t = e.target;
+      if (t && t.id === 'ps-room-chat-input' && e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        watchChatSendFrom('side');
+      }
     });
 
     document.addEventListener('fullscreenchange', () => {
@@ -4965,6 +5084,11 @@
       wakePlayerControls(true);
       const tag = (e.target && e.target.tagName) || '';
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
+      if (watchIsGuestControlled() && ['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) {
+        e.preventDefault();
+        watchGuestDeny();
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         state.msePlayer.toggle();
@@ -5023,6 +5147,15 @@
     }
     initPlayerOnce();
     const p = state.player;
+    if (state.watch && state.watch.room && state.watch.inPlayer) {
+      p.sideTab = 'room';
+      p.sideOpen = true;
+      const roomTab = $('#ps-tab-room');
+      if (roomTab) roomTab.classList.remove('hidden');
+    } else {
+      const roomTab = $('#ps-tab-room');
+      if (roomTab) roomTab.classList.add('hidden');
+    }
     populatePlayerHeader();
     showPlayerView();
     syncDanmakuBox();
@@ -5043,6 +5176,7 @@
     startPlayerTimer();
     loadPlayerCast(p);
     startCurrentLoad();
+    syncPlayerWatchUI();
     wakePlayerControls(true);
   }
 
@@ -5295,6 +5429,13 @@
     if (p.sideTab === 'summary') renderSidePanel();
     syncDanmakuBox();
     setTimeout(syncDanmakuBox, 60);
+    if (state.watch && state.watch.room && state.watch.inPlayer) {
+      if (state.watch.role === 'guest') {
+        setTimeout(() => { if (state.watch.inPlayer) watchApplyGuestState(true); }, 60);
+      } else {
+        watchScheduleHostPush(90);
+      }
+    }
   }
 
   function setLoadingOverlay(visible, text, isError) {
@@ -5393,6 +5534,7 @@
   function switchEpisodeRelative(delta) {
     const p = state.player;
     if (!p) return;
+    if (watchIsGuestControlled()) { watchGuestDeny(); return; }
     const next = p.index + delta;
     if (next < 0) {
       showToast('已经是第一集', 'info');
@@ -5432,6 +5574,7 @@
     populatePlayerHeader();
     renderSidePanel();
     startCurrentLoad();
+    if (watchIsHostInPlayer()) watchScheduleHostPush(90);
   }
 
   function playerCommentKey(p) {
@@ -5547,10 +5690,15 @@
   function renderSidePanel() {
     const p = state.player;
     if (!p) return;
+    const roomAvailable = !!(state.watch && state.watch.room && state.watch.inPlayer);
+    const roomTabBtn = $('#ps-tab-room');
+    if (roomTabBtn) roomTabBtn.classList.toggle('hidden', !roomAvailable);
+    if (!roomAvailable && p.sideTab === 'room') p.sideTab = 'eps';
     const ep = p.episodes[p.index];
     const freeCount = freeCountFor(p.series, p.episodes);
     els.psSeries.textContent = p.series.name;
     const metaParts = [`共 ${p.episodes.length} 集`, `当前第 ${p.index + 1} 集`];
+    if (p.sideTab === 'room' && roomAvailable) metaParts.push(`放映厅 ${state.watch.code}`);
     if (p.meta) metaParts.push(`${p.meta.width}×${p.meta.height}`, p.meta.definition);
     els.psMeta.textContent = metaParts.join(' · ');
     $$('.ps-tab').forEach((b) => b.classList.toggle('active', b.dataset.psTab === p.sideTab));
@@ -5588,6 +5736,11 @@
         const top = active.offsetTop - els.psContent.offsetTop - (els.psContent.clientHeight - active.offsetHeight) / 2;
         els.psContent.scrollTop = Math.max(0, top);
       }
+    } else if (p.sideTab === 'room') {
+      els.psContent.innerHTML = watchRoomSideHTML();
+      watchUpdateChatDOM('side');
+      watchUpdateMembersDOM();
+      syncPlayerWatchUI();
     } else if (p.sideTab === 'summary') {
       els.psContent.innerHTML = `<div class="side-summary">
           <div class="ss-label">${ICON('film')}<span>第 ${p.index + 1} 集剧情</span></div>
@@ -5756,6 +5909,20 @@
       try { document.exitFullscreen().catch(() => {}); } catch (_) {}
     }
     if (state.player) saveHistoryProgress(true);
+    if (state.watch && state.watch.room) {
+      if (state.watch.role === 'host' && state.watch.inPlayer) {
+        const posMs = Math.max(0, Math.round((Number(els.video.currentTime) || 0) * 1000));
+        const rate = Number(els.video.playbackRate) || 1;
+        const pIdx = state.player ? state.player.index : 0;
+        const pItem = state.player ? ((state.player.episodes[state.player.index] || {}).item_id || '') : '';
+        watchStopBroadcast(true);
+        state.watch.inPlayer = false;
+        watchPushHostState({ playing: 0, position_ms: posMs, rate, item_index: pIdx, item_id: pItem });
+      } else if (state.watch.role === 'guest') {
+        state.watch.inPlayer = false;
+      }
+      syncPlayerWatchUI();
+    }
     state.lastWatchTick = 0;
     flushWatchStats();
     if (state.playerTimer) {
@@ -5777,6 +5944,1566 @@
     state.player = null;
     state.currentDetail = state.currentDetail || null;
     document.title = '红果短剧桌面版';
+  }
+
+
+  /* ---------------- 多人影院（Watch Together） ---------------- */
+
+  const WATCH_ICE_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ];
+  let watchDenyAt = 0;
+
+  function watchIsGuestControlled() {
+    return !!(
+      state.watch &&
+      state.watch.room &&
+      state.watch.role === 'guest' &&
+      state.watch.inPlayer &&
+      state.page === 'player'
+    );
+  }
+
+  function watchGuestDeny() {
+    if (Date.now() - watchDenyAt > 1600) {
+      watchDenyAt = Date.now();
+      showToast('放映厅内由房主同步控制播放，已跟随房主进度', 'info');
+    }
+    setTimeout(() => {
+      if (watchIsGuestControlled()) watchApplyGuestState(true);
+    }, 60);
+  }
+
+  function watchMsgTime(value) {
+    const m = String(value || '').match(/(\d{2}):(\d{2})/);
+    return m ? `${m[1]}:${m[2]}` : '';
+  }
+
+  function watchSeriesTagsText(series) {
+    return (Array.isArray(series && series.tags) ? series.tags : [])
+      .map((t) => String(typeof t === 'string' ? t : (t && (t.name || t.tag_name)) || '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(' · ');
+  }
+
+  function parseWatchJoinInput(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return { code: '', invite: '' };
+    if (/^https?:\/\//i.test(text) || /watch\.php/i.test(text)) {
+      try {
+        const u = new URL(text, 'https://hg.miyuku.dpdns.org');
+        const code = String(u.searchParams.get('room') || u.searchParams.get('code') || '').replace(/\D/g, '').slice(0, 4);
+        const invite = String(u.searchParams.get('invite') || '').replace(/[^a-f0-9]/gi, '').slice(0, 40);
+        if (code || invite) return { code, invite };
+      } catch (_) {}
+    }
+    if (/^\d{4}$/.test(text)) return { code: text, invite: '' };
+    if (/^[a-f0-9]{16,40}$/i.test(text)) return { code: '', invite: text };
+    const inviteMatch = text.match(/invite=([a-f0-9]{16,40})/i);
+    if (inviteMatch) {
+      const codeMatch = text.match(/[?&](?:room|code)=(\d{4})/i);
+      return { code: codeMatch ? codeMatch[1] : '', invite: inviteMatch[1] };
+    }
+    return { code: '', invite: '' };
+  }
+
+  function watchStatusMeta() {
+    const W = state.watch;
+    const r = W.room;
+    if (!r) return { label: '未连接', cls: 'wait' };
+    if (r.status === 'closed') return { label: '已结束', cls: 'end' };
+    if (W.role !== 'host' && r.host_online === false) return { label: '房主暂时离线', cls: 'warn' };
+    if (r.playing) return { label: `放映中 · 第 ${(Number(r.playback_item_index) || 0) + 1} 集`, cls: 'live' };
+    return { label: Number(r.state_seq) > 1 ? '已暂停' : '等待开始', cls: 'wait' };
+  }
+
+  function watchConnectedPeers() {
+    const rtc = state.watch && state.watch.rtc;
+    if (!rtc || !rtc.peers) return 0;
+    let n = 0;
+    rtc.peers.forEach((peer) => {
+      try {
+        const pc = peer && peer.pc;
+        if (pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')) n++;
+      } catch (_) {}
+    });
+    return n;
+  }
+
+  async function watchEnsurePicks(force = false) {
+    const C = state.watch.create;
+    if (C.picksLoading) return;
+    if (C.picksLoaded && !force && C.picks.length) return;
+    C.picksLoading = true;
+    try {
+      const feed = await window.hongguo.api.getFeed(12);
+      const seen = new Set();
+      const items = [];
+      for (const it of (feed && feed.items) || []) {
+        const sid = String((it && it.series_id) || '');
+        if (!sid || seen.has(sid)) continue;
+        seen.add(sid);
+        items.push(it);
+        if (items.length >= 10) break;
+      }
+      C.picks = items;
+      C.picksLoaded = true;
+    } catch (_) {
+      C.picksLoaded = true;
+    } finally {
+      C.picksLoading = false;
+      if (state.page === 'watch' && !state.watch.room) renderWatchPage();
+    }
+  }
+
+  function watchPickCardHTML(it) {
+    const sid = String((it && it.series_id) || '');
+    const tags = watchSeriesTagsText(it);
+    return `<button class="watch-pick" type="button" data-action="watch-pick-series" data-series-id="${esc(sid)}" title="选择 ${esc(it.name || '')}">
+      <div class="wp-cover">${coverTag(it.cover, 'wp-img')}<span class="wp-pick-ico">${ICON('play')}</span></div>
+      <div class="wp-name">${esc(it.name || '未命名短剧')}</div>
+      <div class="wp-tags">${esc(tags || it.right_text || '短剧')}</div>
+    </button>`;
+  }
+
+  function watchJoinPreviewHTML() {
+    const J = state.watch.join;
+    const r = J.info;
+    if (!r) return '';
+    const roster = Array.isArray(r.roster) ? r.roster : [];
+    const pills = [
+      `${r.active_count || 1} / ${r.max_members || 6} 人`,
+      r.has_password ? '需要密码' : '无需密码',
+      r.playing ? '正在放映' : '等待开始',
+    ];
+    if (roster.length) pills.push('仅限指定成员');
+    if (r.host_online === false) pills.push('房主暂时离线');
+    const nameField = roster.length
+      ? `<label class="wc-field"><span>选择你的固定成员昵称</span><select id="watch-join-name" class="wc-select">${roster
+          .map((n) => `<option value="${esc(n)}" ${n === J.name ? 'selected' : ''}>${esc(n)}</option>`)
+          .join('')}</select></label>`
+      : `<label class="wc-field"><span>你的昵称</span><input id="watch-join-name" class="wc-input" maxlength="20" value="${esc(J.name)}" placeholder="例如：小王" autocomplete="off" /></label>`;
+    return `<div class="watch-join-preview">
+      <div class="wjp-room">
+        <div class="wjp-cover">${coverTag(r.cover, 'wjp-img')}</div>
+        <div class="wjp-info">
+          <div class="wjp-title">${esc(r.title || r.series_name)}</div>
+          <div class="wjp-sub">${esc(r.series_name || '')}${r.episode_name ? ` · ${esc(r.episode_name)}` : ''}</div>
+          <div class="wjp-sub">房主 ${esc(r.host_name || '房主')} · 房间码 <b>${esc(r.code || '')}</b></div>
+          <div class="watch-pills">${pills.map((p, idx) => `<span class="watch-pill ${idx === 0 ? 'orange' : ''}">${esc(p)}</span>`).join('')}</div>
+        </div>
+      </div>
+      <div class="wjp-form">
+        ${r.has_password ? `<label class="wc-field"><span>房间密码</span><input id="watch-join-password" class="wc-input" type="password" maxlength="24" value="${esc(J.password)}" placeholder="请输入房主设置的密码" autocomplete="off" /></label>` : ''}
+        ${nameField}
+        ${J.error ? `<div class="wc-error">${esc(J.error)}</div>` : ''}
+        <button class="btn primary lg" type="button" data-action="watch-join-submit" ${J.joining ? 'disabled' : ''}>${J.joining ? '<span class="spinner small"></span>正在加入…' : `${ICON('users')}<span>加入放映厅</span>`}</button>
+      </div>
+    </div>`;
+  }
+
+  function renderWatchPage() {
+    const W = state.watch;
+    if (W.room && W.room.status !== 'closed') {
+      renderWatchLobby();
+      return;
+    }
+    const C = W.create;
+    const J = W.join;
+    const selected = C.selected;
+    const freeCount = selected ? freeCountFor(selected, C.episodes) : 0;
+    let episodeSelect = '';
+    if (C.episodesLoading) {
+      episodeSelect = `<div class="wc-loading"><span class="spinner small"></span><span>正在获取完整分集…</span></div>`;
+    } else if (C.episodes.length) {
+      const opts = C.episodes
+        .map((ep, idx) => {
+          const locked = !ep.item_id || idx + 1 > freeCount;
+          const label = `第 ${idx + 1} 集${ep.summary ? ` · ${String(ep.summary).slice(0, 22)}` : ''}${locked ? '（受限）' : ''}`;
+          return `<option value="${idx}" ${idx === C.epIndex ? 'selected' : ''} ${locked ? 'disabled' : ''}>${esc(label)}</option>`;
+        })
+        .join('');
+      episodeSelect = `<label class="wc-field"><span>从第几集开始放映</span><select id="watch-ep-select" class="wc-select">${opts}</select></label>`;
+    }
+    const listItems = C.query && C.searchItems.length ? C.searchItems : C.picks;
+    const listTitle = C.query && C.searchItems.length ? `“${C.query}”的搜索结果` : '热门短剧，点击选择';
+    const searchBusy = C.searchLoading;
+    const contentPicker = selected
+      ? `<div class="watch-selected">
+          <div class="ws-cover">${coverTag(selected.cover, 'ws-img')}</div>
+          <div class="ws-info">
+            <div class="ws-name">${esc(selected.name)}</div>
+            <div class="ws-tags">${esc(watchSeriesTagsText(selected) || '短剧')}</div>
+            <div class="ws-sub">共 ${C.episodes.length || selected.total_episodes || 1} 集${C.episodes.length && freeCount < C.episodes.length ? ` · 当前可放映前 ${freeCount} 集` : ''}</div>
+          </div>
+          <button class="btn small ghost" type="button" data-action="watch-change-series">更换短剧</button>
+        </div>
+        ${episodeSelect}`
+      : `<div class="watch-search-row">
+          <input id="watch-series-query" class="wc-input" maxlength="40" value="${esc(C.query)}" placeholder="搜索短剧名称或题材，例如：重生、霸总、悬疑" autocomplete="off" />
+          <button class="btn primary" type="button" data-action="watch-search-series" ${searchBusy ? 'disabled' : ''}>${searchBusy ? '搜索中…' : '搜索'}</button>
+        </div>
+        ${C.error ? `<div class="wc-error">${esc(C.error)}</div>` : ''}
+        <div class="watch-pick-head"><span>${esc(listTitle)}</span>${C.searchItems.length && C.query ? `<button class="link-btn" type="button" data-action="watch-clear-search">查看热门推荐</button>` : ''}</div>
+        ${
+          searchBusy || C.picksLoading
+            ? `<div class="wc-loading"><span class="spinner small"></span><span>正在加载短剧…</span></div>`
+            : listItems.length
+              ? `<div class="watch-pick-grid">${listItems.slice(0, 12).map(watchPickCardHTML).join('')}</div>`
+              : `<div class="watch-pick-empty">${ICON('film')}<span>没有找到相关短剧，换个关键词试试</span></div>`
+        }`;
+    const maxOptions = Array.from({ length: 19 }, (_, i) => i + 2)
+      .map((n) => `<option value="${n}" ${n === Number(C.maxMembers) ? 'selected' : ''}>${n} 人</option>`)
+      .join('');
+    setView(`<div class="page-wrap watch-page">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">多人影院</h1>
+          <p class="page-sub">创建一个放映厅，邀请朋友用浏览器或桌面端一起看短剧：同步播放、房间聊天室、4 位房间码、可选密码与固定成员名单</p>
+        </div>
+        <div class="watch-head-actions">
+          <span class="watch-online-dot"></span><span class="watch-head-note">房间由云端同步</span>
+        </div>
+      </div>
+      ${W.notice ? `<div class="watch-notice">${ICON('info')}<span>${esc(W.notice)}</span><button class="link-btn" type="button" data-action="watch-clear-notice">知道了</button></div>` : ''}
+      <div class="watch-create-grid">
+        <section class="watch-card watch-create-card">
+          <div class="wc-head"><div class="wc-step">1</div><div><h2>创建放映厅</h2><p>选择短剧和分集，设置房间码、密码、人数与成员名单</p></div></div>
+          <div class="wc-section">
+            <div class="wc-label"><span>放映内容</span>${selected ? `<span class="wc-label-note">浏览器观众看到的是房主客户端推送的实时画面</span>` : ''}</div>
+            ${contentPicker}
+          </div>
+          <div class="wc-section">
+            <div class="wc-label"><span>房间设置</span></div>
+            <div class="wc-form-grid">
+              <label class="wc-field"><span>你的昵称（房主）</span><input id="watch-host-name" class="wc-input" maxlength="20" value="${esc(C.hostName)}" placeholder="例如：阿明" autocomplete="off" /></label>
+              <label class="wc-field"><span>房间名称</span><input id="watch-room-title" class="wc-input" maxlength="40" value="${esc(C.title)}" placeholder="例如：周五晚追剧放映厅" autocomplete="off" /></label>
+              <label class="wc-field"><span>人数上限（含房主）</span><select id="watch-max-members" class="wc-select">${maxOptions}</select></label>
+              <div class="wc-field">
+                <span>房间密码（可选）</span>
+                <label class="wc-check"><input type="checkbox" id="watch-no-password" ${C.noPassword ? 'checked' : ''} /><span>不设密码，凭链接或房间码直接加入</span></label>
+                ${!C.noPassword ? `<input id="watch-password-input" class="wc-input" type="text" maxlength="24" value="${esc(C.password)}" placeholder="设置 2-24 位房间密码" autocomplete="off" />` : ''}
+              </div>
+            </div>
+            <label class="wc-field watch-roster-field"><span>固定成员名单（可选，最多 19 人）</span>
+              <textarea id="watch-roster" class="wc-input wc-textarea" rows="2" maxlength="600" placeholder="每行或用逗号分隔一个昵称，例如：小王、小李。填写后只有名单内的人能加入">${esc(C.rosterText)}</textarea>
+            </label>
+            <p class="wc-hint">不填名单时，任何拿到链接或房间码的人都能加入，直到人数上限；填写名单后，成员只能选择名单里的昵称进入，每个昵称同一时间只能有一人在线。</p>
+          </div>
+          ${C.error ? `<div class="wc-error">${esc(C.error)}</div>` : ''}
+          <button class="btn primary lg watch-submit" type="button" data-action="watch-create-submit" ${C.creating ? 'disabled' : ''}>${C.creating ? '<span class="spinner small"></span><span>正在创建放映厅…</span>' : `${ICON('theater')}<span>创建放映厅</span>`}</button>
+        </section>
+
+        <section class="watch-card watch-join-card">
+          <div class="wc-head"><div class="wc-step">2</div><div><h2>加入放映厅</h2><p>输入 4 位房间码，或粘贴朋友发来的邀请链接</p></div></div>
+          <div class="wc-section">
+            <div class="watch-join-row">
+              <input id="watch-join-input" class="wc-input" maxlength="180" value="${esc(J.input)}" placeholder="4 位房间码，或粘贴邀请链接" autocomplete="off" />
+              <button class="btn primary" type="button" data-action="watch-join-lookup" ${J.loading ? 'disabled' : ''}>${J.loading ? '<span class="spinner small"></span>查询中…' : '查询房间'}</button>
+            </div>
+            ${J.error ? `<div class="wc-error">${esc(J.error)}</div>` : ''}
+          </div>
+          ${
+            J.info
+              ? watchJoinPreviewHTML()
+              : `<div class="watch-join-empty">
+                  <div class="wje-ico">${ICON('users')}</div>
+                  <p>朋友打开邀请链接后，可以直接在浏览器里加入并观看房主推送的画面；<br>安装桌面客户端的朋友，在同一部剧的「多人影院」输入房间码即可跟随同步。</p>
+                  <div class="watch-join-tips">
+                    <span><b>房间码</b>4 位数字，适合口头或群聊发送</span>
+                    <span><b>邀请链接</b>浏览器免安装加入，也可发给桌面端好友</span>
+                    <span><b>可选密码</b>不设密码，或自定义 2-24 位房间密码</span>
+                    <span><b>固定成员</b>只允许名单内的昵称加入放映厅</span>
+                  </div>
+                </div>`
+          }
+        </section>
+      </div>
+    </div>`);
+    if (!selected && !C.picksLoading && !C.picks.length) watchEnsurePicks();
+  }
+
+  function watchInviteText() {
+    const W = state.watch;
+    const r = W.room || {};
+    const epName = r.episode_name || `第 ${(Number(r.item_index) || 0) + 1} 集`;
+    const pwd = W.password ? `　密码：${W.password}` : '（无需密码）';
+    return `【红果短剧 · 多人影院】${r.title || r.series_name || '放映厅'}\n放映：${r.series_name || ''} · ${epName}\n房间码：${W.code}${pwd}\n邀请链接：${W.inviteUrl}\n浏览器打开链接即可加入观看，或用红果短剧桌面版「多人影院」输入房间码一起看。`;
+  }
+
+  function renderWatchLobby() {
+    const W = state.watch;
+    const r = W.room;
+    if (!r) return;
+    const isHost = W.role === 'host';
+    const series = W.series || {};
+    const st = watchStatusMeta();
+    const roster = Array.isArray(r.roster) ? r.roster : [];
+    const cover = r.cover || series.cover || '';
+    const memberCount = (W.members || []).length || r.active_count || 1;
+    const inviteCard = isHost
+      ? `<section class="watch-card watch-invite-card">
+          <div class="wc-label"><span>邀请朋友加入</span><span class="wc-label-note">浏览器打开链接可直接加入；桌面端输入房间码加入</span></div>
+          <div class="watch-code-row">
+            <div class="watch-code-box">
+              <div class="wcb-label">房间码</div>
+              <div class="wcb-value" id="watch-lobby-code">${esc(W.code)}</div>
+              <button class="btn small ghost" type="button" data-action="watch-copy-code">${ICON('check')}<span>复制房间码</span></button>
+            </div>
+            <div class="watch-pwd-box">
+              <div class="wcb-label">房间密码</div>
+              <div class="wcb-value ${W.password ? '' : 'none'}" id="watch-lobby-pwd">${W.password ? esc(W.password) : '未设置'}</div>
+              ${W.password ? `<button class="btn small ghost" type="button" data-action="watch-copy-password">${ICON('check')}<span>复制密码</span></button>` : '<span class="wcb-note">凭链接或房间码直接加入</span>'}
+            </div>
+          </div>
+          <div class="watch-invite-link-row">
+            <input id="watch-invite-url" class="wc-input" readonly value="${esc(W.inviteUrl)}" aria-label="邀请链接" />
+            <button class="btn primary" type="button" data-action="watch-copy-invite">${ICON('link')}<span>复制邀请链接</span></button>
+            <button class="btn ghost" type="button" data-action="watch-copy-invite-text">${ICON('share')}<span>复制邀请文案</span></button>
+            <button class="btn ghost" type="button" data-action="watch-open-invite">${ICON('external')}<span>浏览器打开</span></button>
+            <button class="btn ghost" type="button" data-action="watch-refresh-invite" title="生成新链接，旧链接立即失效">${ICON('refresh')}<span>刷新链接</span></button>
+          </div>
+          <div class="watch-roster-note">
+            ${
+              roster.length
+                ? `${ICON('lock')}<span>指定成员（${roster.length} 人）：${roster.map((n) => `<b>${esc(n)}</b>`).join('、')}。只有这些昵称可以加入，其他昵称会被拒绝。</span>`
+                : `${ICON('users')}<span>公开加入：任何拿到邀请链接或房间码的人都可以加入，人数上限 ${r.max_members || 6} 人（含房主）。</span>`
+            }
+          </div>
+        </section>`
+      : `<section class="watch-card watch-guest-note">
+          <div class="wc-label"><span>房间信息</span><span class="watch-pill ${st.cls}">${esc(st.label)}</span></div>
+          <div class="watch-guest-facts">
+            <div><span>房主</span><b>${esc(r.host_name || '房主')}</b></div>
+            <div><span>进入密码</span><b>${r.has_password ? '已设置（加入时已验证）' : '无需密码'}</b></div>
+            <div><span>人数上限</span><b>${r.max_members || 6} 人</b></div>
+            <div><span>房间码</span><b>${esc(W.code)}</b></div>
+          </div>
+          ${
+            roster.length
+              ? `<div class="watch-roster-note">${ICON('lock')}<span>本房间为指定成员房间：${roster.map((n) => `<b>${esc(n)}</b>`).join('、')}</span></div>`
+              : ''
+          }
+          <p class="watch-guest-tip">${ICON('info')}<span>进入放映厅后，你的客户端会打开同一部短剧并自动跟随房主的播放、暂停、进度、倍速与选集；播放控制由房主掌握，你可以在右侧「影院」面板聊天。</span></p>
+        </section>`;
+    setView(`<div class="page-wrap watch-page watch-lobby-page">
+      <div class="watch-lobby-top">
+        <div class="watch-lobby-cover">${coverTag(cover, 'wl-cover-img')}</div>
+        <div class="watch-lobby-main">
+          <div class="wl-kicker">${isHost ? '你创建的放映厅' : '已加入放映厅'} · 房间码 <b>${esc(W.code)}</b></div>
+          <h1 class="watch-lobby-title">${esc(r.title || r.series_name || '放映厅')}</h1>
+          <div class="wl-sub">${esc(r.series_name || series.name || '')}${r.episode_name ? ` · ${esc(r.episode_name)}` : ''} · 房主 ${esc(r.host_name || '房主')}</div>
+          <div class="watch-pills">
+            <span class="watch-pill ${st.cls}" id="watch-lobby-status-pill">${esc(st.label)}</span>
+            <span class="watch-pill" id="watch-lobby-count-pill">${memberCount} / ${r.max_members || 6} 人</span>
+            <span class="watch-pill">${r.has_password ? '已设密码' : '无密码'}</span>
+            <span class="watch-pill" id="watch-lobby-broadcast-pill">${isHost ? `网页观看 ${watchConnectedPeers()} 人` : '桌面端同步观看'}</span>
+          </div>
+        </div>
+        <div class="watch-lobby-actions">
+          <button class="btn primary lg" type="button" data-action="watch-enter-player">${ICON('play')}<span>${isHost ? (r.playing || Number(r.state_seq) > 1 ? '进入放映厅（继续放映）' : '进入放映厅并开始放映') : '进入放映厅（跟随房主）'}</span></button>
+          <button class="btn ghost" type="button" data-action="${isHost ? 'watch-close-room' : 'watch-leave-room'}">${isHost ? '结束放映厅' : '离开房间'}</button>
+        </div>
+      </div>
+      ${W.error ? `<div class="watch-notice error">${ICON('alert')}<span>${esc(W.error)}</span></div>` : ''}
+      <div class="watch-lobby-grid">
+        <div class="watch-lobby-left">
+          ${inviteCard}
+          <section class="watch-card watch-members-card">
+            <div class="wc-label"><span>房间成员</span><span class="wc-label-note" id="watch-lobby-members-count">${memberCount} 人在线 · 点击成员卡片右上角可移出捣乱成员</span></div>
+            <div class="watch-member-list" id="watch-lobby-members">${watchMembersHTML()}</div>
+          </section>
+          <section class="watch-card watch-help-card">
+            <div class="wc-label"><span>一起看说明</span></div>
+            <ol class="watch-help-list">
+              <li>${isHost ? '你点击「进入放映厅并开始放映」后，播放、暂停、拖动进度、倍速和切换分集都会实时同步给房间成员。' : '房主开始放映后，点击「进入放映厅」，客户端会自动打开同一部短剧并跟随房主的进度。'}</li>
+              <li>浏览器成员打开邀请链接加入后，会在网页里直接观看房主客户端推送的实时画面；网络限制导致网页画面连不上时，改用桌面客户端输入房间码即可。</li>
+              <li>桌面端成员的播放控制会锁定为跟随房主，避免进度错位；音量、全屏和弹幕开关仍由自己掌握。</li>
+              <li>聊天室在房间大厅和播放器右侧「${isHost ? '影院' : '影院'}」面板都能使用；房主超过 45 秒无响应时房间会自动结束。</li>
+            </ol>
+          </section>
+        </div>
+        <section class="watch-card watch-lobby-chat-card">
+          <div class="watch-chat-head">
+            <div><h3>放映厅聊天室</h3><span id="watch-lobby-chat-count">0 条消息</span></div>
+            <span class="watch-role-chip ${isHost ? 'host' : ''}">${isHost ? `${ICON('crown')}我是房主` : '我是成员'}</span>
+          </div>
+          <div id="watch-lobby-chat-list" class="watch-chat-list"></div>
+          <div class="watch-chat-compose">
+            <input id="watch-lobby-chat-input" class="wc-input" maxlength="300" placeholder="和大家说点什么…（回车发送）" autocomplete="off" />
+            <button class="btn primary" type="button" data-action="watch-chat-send">${ICON('send')}<span>发送</span></button>
+          </div>
+        </section>
+      </div>
+    </div>`);
+    watchUpdateChatDOM('lobby');
+    watchUpdateChatDOM('side');
+  }
+
+  function watchMembersHTML() {
+    const W = state.watch;
+    const isHost = W.role === 'host';
+    const list = W.members || [];
+    if (!list.length) {
+      return `<div class="watch-members-empty"><span class="spinner small"></span><span>正在读取房间成员…</span></div>`;
+    }
+    return list
+      .map((m) => {
+        const initial = String(m.name || '成').trim().slice(0, 1) || '成';
+        const isMe = Number(m.id) === Number(W.memberId);
+        return `<div class="watch-member ${m.role === 'host' ? 'host' : ''} ${isMe ? 'me' : ''}">
+          <span class="wm-avatar">${esc(initial)}</span>
+          <div class="wm-info">
+            <div class="wm-name">${esc(m.name || '成员')}${m.role === 'host' ? `<span class="wm-tag gold">${ICON('crown')}房主</span>` : ''}${isMe ? '<span class="wm-tag">我</span>' : ''}</div>
+            <div class="wm-sub"><span class="wm-dot ${m.online === false ? '' : 'on'}"></span>${m.role === 'host' ? '主控播放' : m.client_type === 'web' ? '网页观众' : '桌面端 · 同步观看'}</div>
+          </div>
+          ${isHost && m.role !== 'host' ? `<button class="wm-kick" type="button" data-action="watch-kick" data-member-id="${esc(String(m.id))}" title="移出放映厅">移出</button>` : ''}
+        </div>`;
+      })
+      .join('');
+  }
+
+  function watchChatItemsHTML() {
+    const W = state.watch;
+    const msgs = W.messages || [];
+    if (!msgs.length) return `<div class="watch-chat-empty">还没有人说话，发条消息打个招呼吧</div>`;
+    return msgs
+      .map((m) => {
+        if (m.kind === 'system' || Number(m.member_id) === 0) {
+          return `<div class="watch-msg-system">${esc(m.content || '')}</div>`;
+        }
+        const own = Number(m.member_id) === Number(W.memberId);
+        return `<div class="watch-msg ${own ? 'own' : ''}">
+          <div class="watch-msg-meta">${own ? '' : `<b>${esc(m.name || '成员')}${m.role === 'host' ? ' · 房主' : ''}</b>`}<span>${esc(watchMsgTime(m.created_at))}</span></div>
+          <div class="watch-msg-bubble">${esc(m.content || '')}</div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function watchUpdateChatDOM(where) {
+    const W = state.watch;
+    const ids = where === 'side' ? ['ps-room-chat-list', 'ps-room-chat-count'] : ['watch-lobby-chat-list', 'watch-lobby-chat-count'];
+    const listEl = $('#' + ids[0]);
+    const countEl = $('#' + ids[1]);
+    if (countEl) {
+      const n = (W.messages || []).filter((m) => m.kind !== 'system').length;
+      countEl.textContent = where === 'side' ? `${n} 条` : `${n} 条消息`;
+    }
+    if (!listEl) return;
+    const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
+    listEl.innerHTML = watchChatItemsHTML();
+    if (nearBottom) listEl.scrollTop = listEl.scrollHeight;
+  }
+
+  function watchUpdateMembersDOM() {
+    const W = state.watch;
+    const html = watchMembersHTML();
+    const lobbyEl = $('#watch-lobby-members');
+    if (lobbyEl && lobbyEl.dataset.html !== html) { lobbyEl.innerHTML = html; lobbyEl.dataset.html = html; }
+    const sideEl = $('#ps-room-members');
+    if (sideEl && sideEl.dataset.html !== html) { sideEl.innerHTML = html; sideEl.dataset.html = html; }
+    const list = W.members || [];
+    const mc = $('#watch-lobby-members-count');
+    if (mc) mc.textContent = `${list.length} 人在线 · 点击成员卡片右上角可移出捣乱成员`;
+    const sc = $('#ps-room-members-count');
+    if (sc) sc.textContent = `${list.length} 人在线`;
+  }
+
+  function watchUpdateLobbyDOM() {
+    const W = state.watch;
+    if (state.page !== 'watch' || !W.room) return;
+    const st = watchStatusMeta();
+    const pill = $('#watch-lobby-status-pill');
+    if (pill) { pill.textContent = st.label; pill.className = `watch-pill ${st.cls}`; }
+    const cp = $('#watch-lobby-count-pill');
+    if (cp) cp.textContent = `${(W.members || []).length || W.room.active_count || 1} / ${W.room.max_members || 6} 人`;
+    const bp = $('#watch-lobby-broadcast-pill');
+    if (bp) bp.textContent = W.role === 'host' ? `网页观看 ${watchConnectedPeers()} 人` : '桌面端同步观看';
+    watchUpdateMembersDOM();
+    watchUpdateChatDOM('lobby');
+  }
+
+  function watchAppendMessages(list, { silent = false } = {}) {
+    const W = state.watch;
+    if (!Array.isArray(list) || !list.length) return false;
+    let added = false;
+    for (const m of list) {
+      if (!m || !m.id) continue;
+      if (Number(m.id) > W.lastMessageId) W.lastMessageId = Number(m.id);
+      if (W.messages.some((x) => Number(x.id) === Number(m.id))) continue;
+      W.messages.push(m);
+      added = true;
+    }
+    if (!added) return false;
+    W.messages.sort((a, b) => Number(a.id) - Number(b.id));
+    if (W.messages.length > 300) W.messages = W.messages.slice(-300);
+    if (!silent) {
+      if (state.page === 'watch' && W.room) watchUpdateChatDOM('lobby');
+      if (state.page === 'player' && W.inPlayer && state.player && state.player.sideTab === 'room') watchUpdateChatDOM('side');
+    }
+    return true;
+  }
+
+  function applyWatchSession(res, role) {
+    const W = state.watch;
+    const prevPassword = W.password;
+    W.room = res.room;
+    W.roomId = Number(res.room_id || (res.room && res.room.id) || 0);
+    W.series = (res.room && res.room.series) || W.create.selected || W.series || null;
+    W.role = role;
+    W.token = role === 'host' ? res.host_token : res.member_token;
+    W.memberId = Number(res.member_id) || 0;
+    W.memberName = res.member_name || (res.room && res.room.host_name) || '';
+    W.code = String(res.code || (res.room && res.room.code) || '');
+    W.inviteUrl = res.invite_url || (res.room && res.room.invite_url) || `https://hg.miyuku.dpdns.org/watch.php?room=${encodeURIComponent(W.code)}`;
+    W.inviteToken = res.invite_token || '';
+    W.password = role === 'host' ? (res.password !== undefined ? res.password : prevPassword) : prevPassword;
+    W.members = (res.room && res.room.members) || [];
+    W.messages = [];
+    W.lastMessageId = 0;
+    W.inPlayer = false;
+    W.notice = '';
+    W.error = '';
+    W.connError = '';
+    W.tab = 'lobby';
+    W.guest = { lastSeq: 0, lastPlaying: null, lastIndex: -1, lastApplyAt: 0, pendingSeek: 0, applying: false };
+    W.hostPushBusy = false;
+    W.hostPushPending = false;
+    W.rtc.peers = new Map();
+    W.rtc.captureStream = null;
+    W.rtc.lastError = '';
+    W.rtc.lastErrorAt = 0;
+    W.rtc.zeroWidthCount = 0;
+  }
+
+  function watchStopTimers() {
+    const W = state.watch;
+    if (W.pollTimer) { clearInterval(W.pollTimer); W.pollTimer = null; }
+    if (W.hostTimer) { clearInterval(W.hostTimer); W.hostTimer = null; }
+    if (W.hostPushTimer) { clearTimeout(W.hostPushTimer); W.hostPushTimer = null; }
+    W.pollBusy = false;
+  }
+
+  function watchStartPolling() {
+    const W = state.watch;
+    watchStopTimers();
+    W.pollTimer = setInterval(() => { watchPollOnce(); }, 1000);
+    W.hostTimer = setInterval(() => {
+      if (state.watch.room && state.watch.role === 'host' && state.watch.inPlayer) watchPushHostState();
+    }, 1000);
+    watchPollOnce();
+  }
+
+  async function watchPollOnce() {
+    const W = state.watch;
+    if (!W.room || !W.token || W.pollBusy || !window.hongguo.watch) return;
+    const roomId = W.roomId;
+    const token = W.token;
+    W.pollBusy = true;
+    try {
+      const res = await watchInvoke('poll', { room_id: roomId, token, since_message_id: W.lastMessageId });
+      if (state.watch !== W || W.roomId !== roomId || W.token !== token) return;
+      W.pollBusy = false;
+      W.connError = '';
+      const prev = W.room || {};
+      W.room = { ...prev, ...(res.room || {}), series: W.series || (res.room && res.room.series) || prev.series };
+      if (res.room && Array.isArray(res.room.members)) W.members = res.room.members;
+      watchAppendMessages(res.messages || []);
+      if (W.role === 'host') watchHandleHostSignals(res.signals || []);
+      if (state.page === 'watch') watchUpdateLobbyDOM();
+      if (state.page === 'player' && state.player) {
+        syncPlayerWatchUI();
+        if (W.inPlayer && W.role === 'guest') watchApplyGuestState(false);
+        if (W.inPlayer && state.player.sideTab === 'room') {
+          watchUpdateMembersDOM();
+        }
+      }
+    } catch (e) {
+      if (state.watch !== W || W.roomId !== roomId || W.token !== token) return;
+      W.pollBusy = false;
+      const code = (e && e.code) || '';
+      if (code === 'KICKED') {
+        watchExitLocal('你已被房主移出放映厅，可稍后重新加入', 'error');
+      } else if (code === 'CLOSED') {
+        watchExitLocal('放映厅已结束（房主已关闭房间或离开）', 'info');
+      } else if (code === 'AUTH' || code === 'LEFT') {
+        watchExitLocal('房间连接已失效，请重新加入房间', 'info');
+      } else {
+        W.connError = (e && e.message) || '连接多人影院服务失败，正在重试…';
+      }
+    } finally {
+      if (state.watch === W) W.pollBusy = false;
+    }
+  }
+
+  function watchExitLocal(message, type = 'info') {
+    const W = state.watch;
+    try { watchStopBroadcast(false); } catch (_) {}
+    watchStopTimers();
+    W.room = null;
+    W.roomId = 0;
+    W.series = null;
+    W.role = '';
+    W.token = '';
+    W.memberId = 0;
+    W.memberName = '';
+    W.code = '';
+    W.password = '';
+    W.inviteUrl = '';
+    W.inviteToken = '';
+    W.members = [];
+    W.messages = [];
+    W.lastMessageId = 0;
+    W.inPlayer = false;
+    W.pendingSideRoom = false;
+    W.error = '';
+    W.notice = message || '';
+    W.guest = { lastSeq: 0, lastPlaying: null, lastIndex: -1, lastApplyAt: 0, pendingSeek: 0, applying: false };
+    W.rtc.peers = new Map();
+    W.rtc.captureStream = null;
+    const J = W.join;
+    J.info = null;
+    J.error = '';
+    J.input = '';
+    J.password = '';
+    J.name = '';
+    J.lookupCode = '';
+    J.lookupInvite = '';
+    navigateRoot('watch');
+    if (message) showToast(message, type);
+  }
+
+  async function watchSearchSeries() {
+    const C = state.watch.create;
+    const q = C.query.trim();
+    C.error = '';
+    if (!q) {
+      C.searchItems = [];
+      renderWatchPage();
+      return;
+    }
+    C.searchLoading = true;
+    renderWatchPage();
+    try {
+      const data = await window.hongguo.api.search(q, 1);
+      if (state.page !== 'watch' || state.watch.room) return;
+      const items = Array.isArray(data && data.items) ? data.items : [];
+      C.searchItems = items.filter((x) => x && x.series_id).slice(0, 12);
+      if (!C.searchItems.length) C.error = `没有搜索到“${q}”相关的短剧，换个关键词试试`;
+    } catch (e) {
+      C.error = (e && e.message) || '搜索短剧失败，请稍后重试';
+    } finally {
+      C.searchLoading = false;
+      if (state.page === 'watch' && !state.watch.room) renderWatchPage();
+    }
+  }
+
+  async function watchPickSeries(seriesId) {
+    const C = state.watch.create;
+    const sid = String(seriesId || '');
+    if (!sid) return;
+    const base = (C.searchItems || []).find((x) => String(x.series_id) === sid) || (C.picks || []).find((x) => String(x.series_id) === sid) || null;
+    C.error = '';
+    C.selectedBase = base;
+    C.selected = base ? { ...base } : { series_id: sid, name: '' };
+    C.episodes = [];
+    C.episodeLoading = true;
+    C.episodesLoading = true;
+    renderWatchPage();
+    try {
+      const data = await getSeriesData(sid);
+      if (state.page !== 'watch' || state.watch.room || !C.selected) return;
+      const detailSeries = (data && data.detail && data.detail.series) || {};
+      const series = { ...(base || {}), ...detailSeries, series_id: sid, name: detailSeries.name || (base && base.name) || '未命名短剧' };
+      const eps = (data && data.episodes && Array.isArray(data.episodes.items) && data.episodes.items) || [];
+      if (!eps.length) throw new Error('没有获取到这部剧的可播放分集');
+      const free = freeCountFor(series, eps);
+      let firstPlayable = 0;
+      for (let i = 0; i < eps.length; i++) {
+        if (eps[i] && eps[i].item_id && i + 1 <= free) { firstPlayable = i; break; }
+      }
+      C.selected = series;
+      C.episodes = eps;
+      C.epIndex = firstPlayable;
+      if (!C.title.trim()) C.title = `${series.name} 放映厅`.slice(0, 40);
+    } catch (e) {
+      C.selected = null;
+      C.episodes = [];
+      C.epIndex = 0;
+      C.error = (e && e.message) || '读取剧集分集失败，请稍后重试';
+    } finally {
+      C.episodesLoading = false;
+      if (state.page === 'watch' && !state.watch.room) renderWatchPage();
+    }
+  }
+
+  async function watchCreateSubmit() {
+    const W = state.watch;
+    const C = W.create;
+    if (C.creating) return;
+    C.error = '';
+    const series = C.selected;
+    if (!series || !C.episodes.length) {
+      C.error = '请先从上方搜索或热门推荐里选择一部短剧';
+      renderWatchPage();
+      return;
+    }
+    const ep = C.episodes[C.epIndex];
+    const free = freeCountFor(series, C.episodes);
+    if (!ep || !ep.item_id || C.epIndex + 1 > free) {
+      C.error = '当前选择的分集暂不可播放，请选择其他分集';
+      renderWatchPage();
+      return;
+    }
+    const hostName = String(C.hostName || '').trim() || (state.profile && isLoggedIn() ? String(state.profile.nickname || '').trim() : '') || '房主';
+    if (hostName.length > 20) { C.error = '房主昵称最多 20 个字'; renderWatchPage(); return; }
+    const title = String(C.title || '').trim() || `${series.name} 放映厅`.slice(0, 40);
+    const noPassword = !!C.noPassword;
+    const password = noPassword ? '' : String(C.password || '').trim();
+    if (!noPassword && (password.length < 2 || password.length > 24)) {
+      C.error = '房间密码需为 2-24 位；不想设密码可以勾选「不设密码」';
+      renderWatchPage();
+      return;
+    }
+    const roster = Array.from(
+      new Set(
+        String(C.rosterText || '')
+          .split(/[\r\n,，、;；]+/u)
+          .map((x) => x.trim())
+          .filter(Boolean)
+      )
+    );
+    if (roster.length > 19) { C.error = '固定成员最多 19 人'; renderWatchPage(); return; }
+    if (roster.includes(hostName)) { C.error = '固定成员名单里不需要填写房主自己的昵称'; renderWatchPage(); return; }
+    const maxMembers = Math.max(2, Math.min(20, Number(C.maxMembers) || 6));
+    if (roster.length > maxMembers - 1) {
+      C.error = `固定成员有 ${roster.length} 人，超过人数上限 ${maxMembers} 人（不含房主），请调高人数上限或减少名单`;
+      renderWatchPage();
+      return;
+    }
+    C.creating = true;
+    renderWatchPage();
+    try {
+      const res = await watchInvoke('create', {
+        host_name: hostName,
+        title,
+        series,
+        series_id: String(series.series_id),
+        series_name: String(series.name),
+        cover: String(series.cover || ''),
+        item_index: C.epIndex,
+        item_id: String(ep.item_id),
+        episode_name: `第 ${C.epIndex + 1} 集`,
+        password,
+        no_password: noPassword,
+        max_members: maxMembers,
+        roster,
+      });
+      C.creating = false;
+      W.password = res.password || password;
+      applyWatchSession(res, 'host');
+      W.series = res.room.series || series;
+      C.selected = null;
+      C.episodes = [];
+      C.epIndex = 0;
+      C.title = '';
+      C.noPassword = true;
+      C.password = '';
+      C.rosterText = '';
+      C.error = '';
+      renderWatchPage();
+      watchStartPolling();
+      updateChrome();
+      showToast(`放映厅已创建，房间码 ${W.code}`, 'success');
+    } catch (e) {
+      C.creating = false;
+      C.error = (e && e.message) || '创建放映厅失败，请稍后重试';
+      renderWatchPage();
+    }
+  }
+
+  function syncWatchJoinInput() {
+    const el = $('#watch-join-input');
+    if (el) state.watch.join.input = String(el.value || '');
+  }
+
+  function syncWatchJoinFields() {
+    const W = state.watch;
+    const J = W.join;
+    const pwd = $('#watch-join-password');
+    if (pwd) J.password = String(pwd.value || '');
+    const name = $('#watch-join-name');
+    if (name) J.name = String(name.value || '');
+  }
+
+  async function watchJoinLookup() {
+    const J = state.watch.join;
+    if (J.loading) return;
+    J.error = '';
+    J.info = null;
+    const parsed = parseWatchJoinInput(J.input);
+    if (!parsed.code && !parsed.invite) {
+      J.error = '请输入 4 位数字房间码，或粘贴完整的邀请链接';
+      renderWatchPage();
+      return;
+    }
+    J.loading = true;
+    renderWatchPage();
+    try {
+      const res = await watchInvoke('info', { code: parsed.code, invite: parsed.invite });
+      if (state.page !== 'watch' || state.watch.room) return;
+      J.info = res.room;
+      J.lookupCode = res.room.code;
+      J.lookupInvite = parsed.invite || '';
+      J.name = Array.isArray(res.room.roster) && res.room.roster.length ? res.room.roster[0] : '';
+      J.password = '';
+      J.error = '';
+    } catch (e) {
+      J.error = (e && e.message) || '房间不存在或已结束';
+    } finally {
+      J.loading = false;
+      if (state.page === 'watch' && !state.watch.room) renderWatchPage();
+    }
+  }
+
+  async function watchJoinSubmit() {
+    const W = state.watch;
+    const J = W.join;
+    if (J.joining || !J.info) return;
+    syncWatchJoinFields();
+    J.error = '';
+    const roster = Array.isArray(J.info.roster) ? J.info.roster : [];
+    const name = String(J.name || '').trim();
+    const password = String(J.password || '');
+    if (!name) { J.error = roster.length ? '请选择你的固定成员昵称' : '请填写你的昵称'; renderWatchPage(); return; }
+    if (J.info.has_password && !password) { J.error = '请输入房间密码'; renderWatchPage(); return; }
+    J.joining = true;
+    renderWatchPage();
+    try {
+      const res = await watchInvoke('join', {
+        code: J.lookupCode || J.info.code,
+        invite: J.lookupInvite || '',
+        name,
+        password,
+      });
+      J.joining = false;
+      W.password = password;
+      applyWatchSession(res, 'guest');
+      W.series = res.room.series || W.series;
+      J.info = null;
+      J.error = '';
+      J.input = '';
+      J.password = '';
+      J.name = '';
+      renderWatchPage();
+      watchStartPolling();
+      updateChrome();
+      showToast(`已加入放映厅，房间码 ${W.code}`, 'success');
+    } catch (e) {
+      J.joining = false;
+      J.error = (e && e.message) || '加入放映厅失败，请稍后重试';
+      renderWatchPage();
+    }
+  }
+
+  async function watchChatSendFrom(where) {
+    const W = state.watch;
+    if (!W.room || W.chatSending) return;
+    const inputId = where === 'side' ? 'ps-room-chat-input' : 'watch-lobby-chat-input';
+    const input = $('#' + inputId);
+    const text = String((input && input.value) || '').trim();
+    if (!text) return;
+    if (text.length > 300) { showToast('聊天内容最多 300 个字', 'info'); return; }
+    W.chatSending = true;
+    try {
+      const res = await watchInvoke('chat', { room_id: W.roomId, token: W.token, text });
+      const curInput = $('#' + inputId);
+      if (curInput) curInput.value = '';
+      if (res && res.message) {
+        watchAppendMessages([res.message]);
+        if (state.page === 'watch' && W.room) watchUpdateChatDOM('lobby');
+        if (state.page === 'player' && state.player && state.player.sideTab === 'room') watchUpdateChatDOM('side');
+      }
+    } catch (e) {
+      const code = (e && e.code) || '';
+      if (code !== 'SLOW') showToast((e && e.message) || '消息发送失败，请稍后重试', 'error');
+    } finally {
+      W.chatSending = false;
+    }
+  }
+
+  async function handleWatchViewAction(action, el) {
+    const W = state.watch;
+    const C = W.create;
+    if (action === 'watch-clear-notice') {
+      W.notice = '';
+      renderWatchPage();
+      return true;
+    }
+    if (action === 'watch-clear-search') {
+      C.query = '';
+      C.searchItems = [];
+      C.error = '';
+      renderWatchPage();
+      return true;
+    }
+    if (action === 'watch-refresh') {
+      W.error = '';
+      if (W.room) watchPollOnce();
+      else { C.picksLoaded = false; watchEnsurePicks(true); }
+      return true;
+    }
+    if (action === 'watch-search-series') {
+      const q = $('#watch-series-query');
+      if (q) C.query = String(q.value || '');
+      await watchSearchSeries();
+      return true;
+    }
+    if (action === 'watch-pick-series') {
+      await watchPickSeries(el.dataset.seriesId);
+      return true;
+    }
+    if (action === 'watch-change-series') {
+      C.selected = null;
+      C.selectedBase = null;
+      C.episodes = [];
+      C.epIndex = 0;
+      C.episodesLoading = false;
+      C.error = '';
+      renderWatchPage();
+      return true;
+    }
+    if (action === 'watch-create-submit') {
+      await watchCreateSubmit();
+      return true;
+    }
+    if (action === 'watch-join-lookup') {
+      syncWatchJoinInput();
+      await watchJoinLookup();
+      return true;
+    }
+    if (action === 'watch-join-submit') {
+      await watchJoinSubmit();
+      return true;
+    }
+    if (action === 'watch-copy-code') {
+      if (W.code) await copyToClipboard(W.code, '房间码已复制');
+      return true;
+    }
+    if (action === 'watch-copy-password') {
+      if (W.password) await copyToClipboard(W.password, '房间密码已复制');
+      return true;
+    }
+    if (action === 'watch-copy-invite') {
+      if (W.inviteUrl) await copyToClipboard(W.inviteUrl, '邀请链接已复制');
+      return true;
+    }
+    if (action === 'watch-copy-invite-text') {
+      if (W.room) await copyToClipboard(watchInviteText(), '邀请文案已复制，可直接发给朋友');
+      return true;
+    }
+    if (action === 'watch-open-invite') {
+      if (W.inviteUrl && window.hongguo.app && window.hongguo.app.openExternal) {
+        try { await window.hongguo.app.openExternal(W.inviteUrl); } catch (e) { showToast((e && e.message) || '打开浏览器失败', 'error'); }
+      }
+      return true;
+    }
+    if (action === 'watch-refresh-invite') {
+      await watchRefreshInviteLink();
+      return true;
+    }
+    if (action === 'watch-kick') {
+      await watchKickMember(el.dataset.memberId);
+      return true;
+    }
+    if (action === 'watch-enter-player') {
+      await watchEnterPlayer();
+      return true;
+    }
+    if (action === 'watch-close-room') {
+      if (!W.room) return true;
+      confirmDialog({
+        title: '结束放映厅',
+        text: '结束后所有成员都会退出放映厅，房间码与邀请链接立即失效。',
+        confirmText: '结束放映厅',
+        danger: true,
+        onConfirm: () => { watchLeaveRoom(true); },
+      });
+      return true;
+    }
+    if (action === 'watch-leave-room') {
+      await watchLeaveRoom(false);
+      return true;
+    }
+    if (action === 'watch-chat-send') {
+      await watchChatSendFrom('lobby');
+      return true;
+    }
+    return false;
+  }
+
+  async function copyToClipboard(text, okMessage) {
+    const ok = await copyText(String(text || ''));
+    showToast(ok ? okMessage : '复制失败，请手动复制', ok ? 'success' : 'error');
+    return ok;
+  }
+
+  async function watchKickMember(memberId) {
+    const W = state.watch;
+    if (!W.room || W.role !== 'host') return;
+    const id = Number(memberId) || 0;
+    if (!id) return;
+    try {
+      await watchInvoke('kick', { room_id: W.roomId, token: W.token, member_id: id });
+      watchBroadcastClosePeer(id, false);
+      showToast('已将该成员移出放映厅', 'success');
+      watchPollOnce();
+    } catch (e) {
+      showToast((e && e.message) || '移出成员失败', 'error');
+    }
+  }
+
+  async function watchLeaveRoom(isHostClose = false) {
+    const W = state.watch;
+    if (!W.room) return;
+    try {
+      if (isHostClose) {
+        watchStopBroadcast(true);
+        await watchInvoke('close', { room_id: W.roomId, token: W.token });
+        watchExitLocal('你已结束本次放映厅，房间成员已收到结束提示', 'success');
+      } else {
+        await watchInvoke('leave', { room_id: W.roomId, token: W.token });
+        watchExitLocal('你已离开放映厅', 'info');
+      }
+    } catch (e) {
+      const code = (e && e.code) || '';
+      if (code === 'CLOSED' || code === 'AUTH' || code === 'LEFT') {
+        watchExitLocal(isHostClose ? '放映厅已结束' : '你已离开放映厅', 'info');
+      } else {
+        showToast((e && e.message) || '操作失败，请稍后重试', 'error');
+      }
+    }
+  }
+
+  async function watchRefreshInviteLink() {
+    const W = state.watch;
+    if (!W.room || W.role !== 'host') return;
+    try {
+      const res = await watchInvoke('refreshInvite', { room_id: W.roomId, token: W.token });
+      W.inviteUrl = res.invite_url || W.inviteUrl;
+      W.inviteToken = res.invite_token || W.inviteToken;
+      const input = $('#watch-invite-url');
+      if (input) input.value = W.inviteUrl;
+      renderWatchLobby();
+      showToast('邀请链接已刷新，旧链接已立即失效', 'success');
+    } catch (e) {
+      showToast((e && e.message) || '刷新邀请链接失败', 'error');
+    }
+  }
+
+  /* ---------- 进入放映厅与同步播放 ---------- */
+
+  async function watchEnterPlayer() {
+    const W = state.watch;
+    if (!W.room || !W.series) {
+      W.error = '房间缺少剧集信息，请重新加入房间';
+      if (state.page === 'watch') renderWatchLobby();
+      return;
+    }
+    const sid = String(W.series.series_id || W.room.series_id || '');
+    showToast('正在进入放映厅…', 'info');
+    try {
+      const data = await getSeriesData(sid);
+      const eps = (data && data.episodes && data.episodes.items) || [];
+      if (!eps.length) throw new Error('没有获取到可播放的分集，请稍后重试');
+      const mergedSeries = { ...W.series, ...((data.detail && data.detail.series) || {}), series_id: sid, name: (data.detail && data.detail.series && data.detail.series.name) || W.series.name };
+      W.series = mergedSeries;
+      const free = freeCountFor(mergedSeries, eps);
+      let targetIndex = W.role === 'guest' ? Number(W.room.playback_item_index) || 0 : Number(W.room.item_index) || 0;
+      if (W.role === 'guest') {
+        const hasHostState = Number(W.room.state_seq) > 1 || !!W.room.playing;
+        if (!hasHostState) targetIndex = Number(W.room.item_index) || 0;
+      }
+      targetIndex = Math.max(0, Math.min(targetIndex, eps.length - 1));
+      const playable = (idx) => !!(eps[idx] && eps[idx].item_id && idx + 1 <= free);
+      if (!playable(targetIndex)) {
+        const fallback = W.role === 'host' ? Number(W.room.item_index) || 0 : 0;
+        if (playable(fallback)) targetIndex = fallback;
+        else {
+          const found = eps.findIndex((e, i) => e && e.item_id && i + 1 <= free);
+          targetIndex = found >= 0 ? found : 0;
+        }
+      }
+      if (!playable(targetIndex)) throw new Error('房间选择的分集当前暂不可播放');
+      const savedMs = Math.max(0, Number(W.room.position_ms) || 0);
+      const targetMs = W.role === 'guest' ? savedMs : (Number(W.room.state_seq) > 1 ? savedMs : 0);
+      W.inPlayer = true;
+      W.pendingSideRoom = true;
+      W.guest = { lastSeq: 0, lastPlaying: null, lastIndex: -1, lastApplyAt: 0, pendingSeek: targetMs / 1000, applying: false };
+      await openPlayer({
+        series: mergedSeries,
+        episodes: eps,
+        index: targetIndex,
+        startTime: targetMs / 1000,
+        autoplay: W.role === 'host' ? true : !!W.room.playing,
+        entry: { entry_id: '' },
+        expandSide: true,
+      });
+      if (state.player) {
+        state.player.sideTab = 'room';
+        state.player.sideOpen = true;
+        renderSidePanel();
+        syncPlayerSidePanelUI();
+        syncPlayerRailVisibility();
+      }
+      syncPlayerWatchUI();
+      if (W.role === 'host') {
+        watchScheduleHostPush(160);
+      } else {
+        setTimeout(() => { if (state.watch.inPlayer) watchApplyGuestState(true); }, 100);
+      }
+    } catch (e) {
+      W.inPlayer = false;
+      showToast((e && e.message) || '进入放映厅失败，请稍后重试', 'error');
+    }
+  }
+
+  function watchIsHostInPlayer() {
+    return !!(state.watch && state.watch.room && state.watch.role === 'host' && state.watch.inPlayer && state.page === 'player' && state.player);
+  }
+
+  function watchScheduleHostPush(delay = 160) {
+    const W = state.watch;
+    if (!W.room || W.role !== 'host' || !W.token) return;
+    if (W.hostPushTimer) clearTimeout(W.hostPushTimer);
+    W.hostPushTimer = setTimeout(() => {
+      W.hostPushTimer = null;
+      watchPushHostState();
+    }, delay);
+  }
+
+  async function watchPushHostState(forceOverride?: any) {
+    const W = state.watch;
+    if (!W.room || W.role !== 'host' || !W.token || !window.hongguo.watch) return;
+    const p = state.player;
+    let playing = 0;
+    let posMs = Math.max(0, Number(W.room.position_ms) || 0);
+    let rate = Math.max(0.25, Math.min(4, Number(W.room.playback_rate) || 1));
+    let idx = Number(W.room.playback_item_index) || Number(W.room.item_index) || 0;
+    let itemId = String(W.room.playback_item_id || W.room.item_id || '');
+    if (W.inPlayer && p) {
+      playing = !els.video.paused && !els.video.ended && els.video.readyState > 2 ? 1 : 0;
+      if (playing || Number(els.video.currentTime) > 0) posMs = Math.max(0, Math.round((Number(els.video.currentTime) || 0) * 1000));
+      rate = Math.max(0.25, Math.min(4, Number(els.video.playbackRate) || 1));
+      idx = p.index;
+      itemId = String((p.episodes[p.index] || {}).item_id || itemId);
+    }
+    if (forceOverride && typeof forceOverride === 'object') {
+      if (forceOverride.playing !== undefined) playing = forceOverride.playing ? 1 : 0;
+      if (forceOverride.position_ms !== undefined) posMs = Math.max(0, Math.round(Number(forceOverride.position_ms) || 0));
+      if (forceOverride.rate !== undefined) rate = Number(forceOverride.rate) || 1;
+      if (forceOverride.item_index !== undefined) idx = Number(forceOverride.item_index) || 0;
+      if (forceOverride.item_id !== undefined) itemId = String(forceOverride.item_id || '');
+    }
+    if (W.hostPushBusy) { W.hostPushPending = true; return; }
+    W.hostPushBusy = true;
+    W.hostLastPush = Date.now();
+    try {
+      const res = await watchInvoke('state', {
+        room_id: W.roomId,
+        token: W.token,
+        playing,
+        position_ms: posMs,
+        rate,
+        item_index: idx,
+        item_id: itemId,
+        live_browser: W.rtc.peers && W.rtc.peers.size > 0,
+      });
+      if (state.watch === W && W.room) {
+        W.room.playing = !!playing;
+        W.room.position_ms = posMs;
+        W.room.playback_rate = rate;
+        W.room.playback_item_index = idx;
+        W.room.playback_item_id = itemId;
+        W.room.state_seq = res.state_seq || W.room.state_seq;
+        W.room.state_updated_ms = res.state_updated_ms || Date.now();
+        W.room.status = 'playing';
+      }
+    } catch (_) {
+      // 轮询会处理房间关闭/凭证失效
+    } finally {
+      W.hostPushBusy = false;
+      if (W.hostPushPending) {
+        W.hostPushPending = false;
+        watchScheduleHostPush(60);
+      }
+    }
+  }
+
+  function watchApplyGuestState(force = false) {
+    const W = state.watch;
+    const room = W.room;
+    const p = state.player;
+    if (!room || W.role !== 'guest' || !W.inPlayer || state.page !== 'player' || !p) return;
+    const hostIdx = Math.max(0, Number(room.playback_item_index) || 0);
+    const hostPlaying = !!room.playing;
+    const rate = Math.max(0.25, Math.min(4, Number(room.playback_rate) || 1));
+    const target = Math.max(0, Number(room.position_ms) / 1000 || 0);
+    if (!p.meta) {
+      W.guest.pendingSeek = target;
+      return;
+    }
+    if (p.index !== hostIdx) {
+      const free = freeCountFor(p.series, p.episodes);
+      if (!p.episodes[hostIdx] || !p.episodes[hostIdx].item_id || hostIdx + 1 > free) {
+        if (!W.guest.warnedEpisode) {
+          W.guest.warnedEpisode = true;
+          showToast(`房主切换到了第 ${hostIdx + 1} 集，但当前分集暂不可播放`, 'info');
+        }
+        return;
+      }
+      W.guest.warnedEpisode = false;
+      W.guest.lastSeq = Number(room.state_seq) || 0;
+      W.guest.lastPlaying = hostPlaying;
+      W.guest.lastIndex = hostIdx;
+      W.guest.pendingSeek = target;
+      switchEpisode(hostIdx, { startTime: target, autoplay: hostPlaying });
+      return;
+    }
+    if (Math.abs((Number(els.video.playbackRate) || 1) - rate) > 0.015) {
+      try { els.video.playbackRate = rate; } catch (_) {}
+      updateSpeedUI(rate);
+    }
+    const cur = Number(els.video.currentTime) || 0;
+    const drift = target - cur;
+    const playChanged = W.guest.lastPlaying !== hostPlaying;
+    const seqChanged = Number(room.state_seq) !== Number(W.guest.lastSeq);
+    const threshold = force ? 0.35 : playChanged ? 1.0 : 1.8;
+    const seekNeeded = (force || playChanged || seqChanged || Math.abs(drift) > 1.8) && Math.abs(drift) > threshold;
+    if (seekNeeded) {
+      W.guest.applying = true;
+      try {
+        if (state.msePlayer && p.meta) state.msePlayer.seek(target);
+        else els.video.currentTime = target;
+      } catch (_) {}
+      setTimeout(() => { W.guest.applying = false; }, 350);
+    }
+    if (hostPlaying && els.video.paused) {
+      try {
+        const pr = els.video.play();
+        if (pr && pr.catch) pr.catch(() => {});
+      } catch (_) {}
+    } else if (!hostPlaying && !els.video.paused) {
+      try { els.video.pause(); } catch (_) {}
+    }
+    W.guest.lastSeq = Number(room.state_seq) || 0;
+    W.guest.lastPlaying = hostPlaying;
+    W.guest.lastIndex = hostIdx;
+    W.guest.lastApplyAt = Date.now();
+  }
+
+  /* ---------- 房主 WebRTC 推流给网页观众 ---------- */
+
+  function watchSendSignal(toMemberId, payload) {
+    const W = state.watch;
+    if (!W.room || !W.token || !toMemberId) return Promise.resolve();
+    return watchInvoke('signal', { room_id: W.roomId, token: W.token, to_member_id: Number(toMemberId), payload })
+      .catch(() => {});
+  }
+
+  function watchSendStreamError(viewerId, message) {
+    const W = state.watch;
+    const now = Date.now();
+    if (now - (W.rtc.lastErrorAt || 0) < 5000) return;
+    W.rtc.lastErrorAt = now;
+    W.rtc.lastError = message;
+    watchSendSignal(viewerId, { type: 'stream_error', message });
+    showToast(message, 'info');
+  }
+
+  function watchGetCaptureStream(viewerId) {
+    const W = state.watch;
+    const v = els.video;
+    const rtc = W.rtc;
+    if (rtc.captureStream) {
+      const live = rtc.captureStream.getTracks().some((t) => t.readyState === 'live');
+      if (live) return rtc.captureStream;
+      rtc.captureStream = null;
+    }
+    if (!rtc.supported || !v || typeof v.captureStream !== 'function') {
+      watchSendStreamError(viewerId, '当前房主客户端不支持向网页推送画面，请让朋友用桌面客户端输入房间码加入观看。');
+      return null;
+    }
+    if (v.readyState < 2 || !v.videoWidth) return null;
+    try {
+      const stream = v.captureStream();
+      if (!stream || !stream.getVideoTracks().length) return null;
+      rtc.captureStream = stream;
+      return stream;
+    } catch (e) {
+      watchSendStreamError(viewerId, '当前播放源不支持网页直播推流，请让朋友用桌面客户端输入房间码加入观看。');
+      return null;
+    }
+  }
+
+  function watchWaitIceComplete(pc, ms = 1200) {
+    return new Promise((resolve) => {
+      if (!pc || pc.iceGatheringState === 'complete') { resolve(); return; }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        try { pc.removeEventListener('icegatheringstatechange', onChange); } catch (_) {}
+        clearTimeout(timer);
+        resolve();
+      };
+      const onChange = () => { if (pc.iceGatheringState === 'complete') finish(); };
+      const timer = setTimeout(finish, ms);
+      try { pc.addEventListener('icegatheringstatechange', onChange); } catch (_) { setTimeout(finish, 0); }
+    });
+  }
+
+  async function watchBroadcastViewerReady(viewerId) {
+    const W = state.watch;
+    const id = Number(viewerId) || 0;
+    if (!id || W.role !== 'host' || !W.inPlayer || !W.rtc.supported) return;
+    if (!state.player || !state.player.meta || !els.video) return;
+    const rtc = W.rtc;
+    const existing = rtc.peers.get(id);
+    if (existing && existing.pc) {
+      const st = existing.pc.connectionState;
+      if ((st === 'new' || st === 'connecting' || st === 'connected') && Date.now() - existing.createdAt < 12000) return;
+      watchBroadcastClosePeer(id, false);
+    }
+    const stream = watchGetCaptureStream(id);
+    if (!stream) return;
+    let pc;
+    try { pc = new RTCPeerConnection(WATCH_ICE_SERVERS); } catch (_) {
+      watchSendStreamError(id, '当前房主客户端无法建立网页直播连接，请让朋友用桌面客户端加入观看。');
+      return;
+    }
+    const peer = { viewerId: id, pc, pendingIce: [], createdAt: Date.now(), offerSent: false, closed: false };
+    rtc.peers.set(id, peer);
+    stream.getTracks().forEach((track) => {
+      try { pc.addTrack(track, stream); } catch (_) {}
+    });
+    pc.onicecandidate = (ev) => {
+      if (peer.closed) return;
+      if (!ev.candidate) return;
+      const cand = ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate;
+      if (peer.offerSent) watchSendSignal(id, { type: 'ice', candidate: cand });
+      else peer.pendingIce.push(cand);
+    };
+    pc.onconnectionstatechange = () => {
+      if (peer.closed) return;
+      const st = pc.connectionState;
+      if (st === 'connected') {
+        watchUpdateMembersDOM();
+        syncPlayerWatchUI();
+      } else if (st === 'failed' || st === 'closed') {
+        if (rtc.peers.get(id) === peer) watchBroadcastClosePeer(id, false);
+      } else if (st === 'disconnected') {
+        setTimeout(() => {
+          if (!peer.closed && rtc.peers.get(id) === peer && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
+            watchBroadcastClosePeer(id, false);
+          }
+        }, 6000);
+      }
+    };
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await watchWaitIceComplete(pc, 1200);
+      if (peer.closed || rtc.peers.get(id) !== peer) return;
+      peer.offerSent = true;
+      watchSendSignal(id, { type: 'offer', sdp: pc.localDescription.sdp, from_member_id: W.memberId });
+      if (peer.pendingIce.length) {
+        const list = peer.pendingIce.splice(0);
+        for (const candidate of list) watchSendSignal(id, { type: 'ice', candidate });
+      }
+      watchUpdateMembersDOM();
+      syncPlayerWatchUI();
+    } catch (_) {
+      if (rtc.peers.get(id) === peer) watchBroadcastClosePeer(id, false);
+    }
+  }
+
+  async function watchBroadcastAnswer(viewerId, sdp) {
+    const W = state.watch;
+    const peer = W.rtc.peers.get(Number(viewerId));
+    if (!peer || peer.closed || !sdp) return;
+    try {
+      await peer.pc.setRemoteDescription({ type: 'answer', sdp });
+      if (peer.pendingIce && peer.pendingIce.length) {
+        const list = peer.pendingIce.splice(0);
+        for (const cand of list) {
+          try { await peer.pc.addIceCandidate(new RTCIceCandidate(cand)); } catch (_) {}
+        }
+      }
+    } catch (_) {
+      if (W.rtc.peers.get(Number(viewerId)) === peer) watchBroadcastClosePeer(Number(viewerId), false);
+    }
+  }
+
+  async function watchBroadcastIce(viewerId, candidate) {
+    const W = state.watch;
+    const peer = W.rtc.peers.get(Number(viewerId));
+    if (!peer || peer.closed || !candidate) return;
+    if (!peer.pc.remoteDescription) {
+      peer.pendingIce = peer.pendingIce || [];
+      peer.pendingIce.push(candidate);
+      return;
+    }
+    try { await peer.pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch (_) {}
+  }
+
+  function watchBroadcastClosePeer(viewerId, notify = true) {
+    const W = state.watch;
+    const id = Number(viewerId) || 0;
+    const rtc = W && W.rtc;
+    if (!rtc || !rtc.peers) return;
+    const peer = rtc.peers.get(id);
+    if (!peer) return;
+    peer.closed = true;
+    rtc.peers.delete(id);
+    try {
+      peer.pc.onicecandidate = null;
+      peer.pc.onconnectionstatechange = null;
+      peer.pc.close();
+    } catch (_) {}
+    if (notify) watchSendSignal(id, { type: 'stream_stop' });
+    watchUpdateMembersDOM();
+    syncPlayerWatchUI();
+  }
+
+  function watchHandleHostSignals(signals) {
+    const W = state.watch;
+    if (!signals || !signals.length || W.role !== 'host') return;
+    for (const sig of signals) {
+      if (!sig) continue;
+      const from = Number(sig._from) || 0;
+      if (sig.type === 'viewer_ready') {
+        if (W.inPlayer) watchBroadcastViewerReady(from);
+      } else if (sig.type === 'answer') {
+        watchBroadcastAnswer(from, sig.sdp);
+      } else if (sig.type === 'ice') {
+        watchBroadcastIce(from, sig.candidate);
+      } else if (sig.type === 'viewer_gone') {
+        watchBroadcastClosePeer(Number(sig.member_id) || from, false);
+      }
+    }
+  }
+
+  function watchStopBroadcast(notify = true) {
+    const W = state.watch;
+    const rtc = W && W.rtc;
+    if (!rtc) return;
+    const ids = Array.from(rtc.peers.keys());
+    for (const id of ids) watchBroadcastClosePeer(id, notify);
+    rtc.peers.clear();
+    if (rtc.captureStream) {
+      try { rtc.captureStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); } catch (_) {}
+      rtc.captureStream = null;
+    }
+  }
+
+  /* ---------- 多人影院 IPC 调用封装（保留错误码与固定名单） ---------- */
+
+  async function watchInvoke(method, payload?) {
+    const fn = window.hongguo && window.hongguo.watch && window.hongguo.watch[method];
+    if (typeof fn !== 'function') {
+      const err: any = new Error('多人影院模块不可用，请重启客户端');
+      err.code = 'NO_WATCH';
+      throw err;
+    }
+    const res = await fn(payload || {});
+    if (res && res.ok === false) {
+      const e: any = new Error((res.error && res.error.message) || '多人影院操作失败，请稍后重试');
+      e.code = (res.error && res.error.code) || 'ERROR';
+      if (res.error && res.error.roster) e.roster = res.error.roster;
+      throw e;
+    }
+    return res ? res.data : undefined;
+  }
+
+  /* ---------- 播放器内放映厅 UI ---------- */
+
+  function syncPlayerWatchUI() {
+    const W = state.watch;
+    const pill = $('#player-room-pill');
+    const pillText = $('#player-room-pill-text');
+    const roomTab = $('#ps-tab-room');
+    const inRoom = !!(W && W.room && W.inPlayer && state.player);
+    if (roomTab) roomTab.classList.toggle('hidden', !inRoom);
+    if (pill) pill.classList.toggle('hidden', !inRoom);
+    if (!inRoom) return;
+    const st = watchStatusMeta();
+    const connectedPeers = W.role === 'host' ? watchConnectedPeers() : 0;
+    const statusText = W.role === 'host'
+      ? (W.room.playing ? '房主同步中' : '房主已暂停')
+      : (W.room.host_online === false ? '房主离线' : W.room.playing ? '跟随房主放映中' : '等待房主播放');
+    if (pillText) {
+      pillText.textContent = `放映厅 ${W.code} · ${statusText}${connectedPeers ? ` · 网页 ${connectedPeers} 人` : ''}`;
+    }
+    if (pill) {
+      pill.classList.toggle('active', !!(state.player && state.player.sideOpen && state.player.sideTab === 'room'));
+      pill.title = `房间 ${W.code} · ${st.label}，点击打开或收起放映厅面板`;
+    }
+    const psStatus = els.psContent && els.psContent.querySelector('.ps-room-status');
+    if (psStatus) {
+      psStatus.textContent = st.label;
+      psStatus.className = `watch-pill ${st.cls} ps-room-status`;
+    }
+    const tipText = $('#ps-room-tip-text');
+    if (tipText) tipText.textContent = watchRoomTipText(W.role === 'host');
+  }
+
+  function watchRoomTipText(isHost) {
+    const W = state.watch;
+    const r = W.room || {};
+    const connectedPeers = isHost ? watchConnectedPeers() : 0;
+    const roster = Array.isArray(r.roster) ? r.roster : [];
+    if (isHost) {
+      return `你是房主，播放、暂停、进度、倍速与选集会每 1 秒同步给成员${connectedPeers ? `；当前有 ${connectedPeers} 位网页观众正在观看直播。` : '。浏览器观众加入后会自动开始网页直播。'}`;
+    }
+    return `正在跟随房主同步播放，播放控制由房主掌握。${r.has_password ? '本房间已设置进入密码。' : ''}${roster.length ? ` 指定成员：${roster.map((n) => esc(n)).join('、')}。` : ''}`;
+  }
+
+  function watchRoomSideHTML() {
+    const W = state.watch;
+    const r = W.room;
+    if (!r) return '';
+    const isHost = W.role === 'host';
+    const st = watchStatusMeta();
+    const connectedPeers = isHost ? watchConnectedPeers() : 0;
+    const roster = Array.isArray(r.roster) ? r.roster : [];
+    return `<div class="ps-room">
+      <div class="ps-room-head">
+        <div class="ps-room-head-main">
+          <div class="ps-room-title">${ICON('theater')}<span>放映厅 ${esc(W.code)}</span><span class="watch-pill ${st.cls} ps-room-status">${esc(st.label)}</span></div>
+          <div class="ps-room-sub">${esc(r.title || r.series_name || '放映厅')} · ${(W.members || []).length}/${r.max_members || 6} 人</div>
+        </div>
+        <div class="ps-room-head-actions">
+          <button class="btn small ghost" type="button" data-action="watch-copy-code">${ICON('link')}<span>复制码</span></button>
+          <button class="btn small ghost ps-room-leave" type="button" data-action="watch-leave-room">${isHost ? '结束房间' : '离开房间'}</button>
+        </div>
+      </div>
+      <div class="ps-room-tip ${isHost ? 'host' : ''}">
+        ${ICON(isHost ? 'crown' : 'info')}
+        <span id="ps-room-tip-text">${esc(watchRoomTipText(isHost))}</span>
+      </div>
+      <div class="ps-room-section-title"><span>聊天室</span><span id="ps-room-chat-count">0 条</span></div>
+      <div class="ps-room-chat" id="ps-room-chat-list"></div>
+      <div class="ps-room-compose">
+        <input id="ps-room-chat-input" class="ps-room-input" maxlength="300" placeholder="说点什么…（回车发送）" autocomplete="off" />
+        <button class="btn small primary" type="button" data-action="watch-chat-send-side">${ICON('send')}<span>发送</span></button>
+      </div>
+      <div class="ps-room-section-title"><span>房间成员</span><span id="ps-room-members-count">${(W.members || []).length} 人在线</span></div>
+      <div class="ps-room-members" id="ps-room-members">${watchMembersHTML()}</div>
+    </div>`;
   }
 
   /* ---------------- 设置弹窗 ---------------- */
@@ -7196,10 +8923,82 @@
     });
 
     // 视图内的事件代理
+    // 多人影院页面输入、选择与回车事件
+    els.view.addEventListener('input', (e) => {
+      if (state.page !== 'watch' || state.watch.room) return;
+      const t = e.target;
+      if (!t || !t.id) return;
+      const C = state.watch.create;
+      const J = state.watch.join;
+      const v = String(t.value || '');
+      if (t.id === 'watch-series-query') C.query = v;
+      else if (t.id === 'watch-room-title') C.title = v;
+      else if (t.id === 'watch-password-input') C.password = v;
+      else if (t.id === 'watch-roster') C.rosterText = v;
+      else if (t.id === 'watch-host-name') C.hostName = v;
+      else if (t.id === 'watch-join-input') J.input = v;
+      else if (t.id === 'watch-join-password') J.password = v;
+      else if (t.id === 'watch-join-name') J.name = v;
+    });
+    els.view.addEventListener('change', (e) => {
+      if (state.page !== 'watch' || state.watch.room) return;
+      const t = e.target;
+      if (!t || !t.id) return;
+      const C = state.watch.create;
+      const J = state.watch.join;
+      if (t.id === 'watch-no-password') {
+        C.noPassword = !!t.checked;
+        if (C.noPassword) C.password = '';
+        renderWatchPage();
+      } else if (t.id === 'watch-max-members') {
+        C.maxMembers = Math.max(2, Math.min(20, Number(t.value) || 6));
+      } else if (t.id === 'watch-ep-select') {
+        C.epIndex = Math.max(0, Math.min(C.episodes.length - 1, Number(t.value) || 0));
+      } else if (t.id === 'watch-join-name') {
+        J.name = String(t.value || '');
+      }
+    });
+    els.view.addEventListener('keydown', (e) => {
+      if (state.page !== 'watch' || state.watch.room) return;
+      const t = e.target;
+      if (!t || !t.id) return;
+      const C = state.watch.create;
+      if (t.id === 'watch-series-query' && e.key === 'Enter') {
+        e.preventDefault();
+        C.query = String(t.value || '');
+        watchSearchSeries();
+      } else if (t.id === 'watch-join-input' && e.key === 'Enter') {
+        e.preventDefault();
+        syncWatchJoinInput();
+        watchJoinLookup();
+      } else if (t.id === 'watch-join-password' && e.key === 'Enter') {
+        e.preventDefault();
+        watchJoinSubmit();
+      } else if (t.id === 'watch-join-name' && e.key === 'Enter') {
+        e.preventDefault();
+        watchJoinSubmit();
+      } else if (t.id === 'watch-room-title' && e.key === 'Enter') {
+        e.preventDefault();
+        watchCreateSubmit();
+      }
+    });
+    els.view.addEventListener('keydown', (e) => {
+      if (state.page !== 'watch' || !state.watch.room) return;
+      const t = e.target;
+      if (t && t.id === 'watch-lobby-chat-input' && e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        watchChatSendFrom('lobby');
+      }
+    });
+
+    // 视图内的事件代理
     els.view.addEventListener('click', async (e) => {
       const el = e.target.closest('[data-action]');
       if (!el) return;
       const action = el.dataset.action;
+      if (action && action.indexOf('watch-') === 0) {
+        if (await handleWatchViewAction(action, el)) return;
+      }
       if (action === 'settings-section') {
         collectSettingsForm();
         state.settingsSection = el.dataset.section || 'playback';
@@ -7639,6 +9438,10 @@
           } catch (err) {
             showToast(err.message, 'error');
           }
+        }
+        const modalRoot = $('#modal-root');
+        if (modalRoot && !state.modalConfirm && !state.loginModal && !state.notificationOpen && modalRoot.querySelector('.confirm-text')) {
+          modalRoot.innerHTML = '';
         }
       }
     });

@@ -15,6 +15,7 @@ const appContent = require('./app-content');
 const cloud = require('./cloud');
 const updater = require('./updater');
 const siteSync = require('./site-sync');
+const watchSync = require('./watch-sync');
 const recovery = require('./recovery');
 
 const DATA_DIR = process.env.HONGGUO_DATA_DIR
@@ -300,7 +301,9 @@ function handle(channel, fn) {
       const message = (e && e.message) || String(e);
       const code = (e && e.code) || 'ERROR';
       log(`[ipc] ${channel} failed: ${message} (${code})`);
-      return { ok: false, error: { message, code } };
+      const error: any = { message, code };
+      if (e && e.roster) error.roster = e.roster;
+      return { ok: false, error };
     }
   });
 }
@@ -931,6 +934,24 @@ function registerIpc() {
     return res;
   });
 
+  handle('watch:create', (payload) => watchSync.create(payload || {}));
+  handle('watch:info', (payload) => watchSync.info(payload || {}));
+  handle('watch:join', (payload) => watchSync.join(payload || {}));
+  handle('watch:poll', (payload) => watchSync.poll(payload || {}));
+  handle('watch:state', (payload) => watchSync.state(payload || {}));
+  handle('watch:chat', (payload) => watchSync.chat(payload || {}));
+  handle('watch:signal', (payload) => watchSync.signal(payload || {}));
+  handle('watch:leave', (payload) => watchSync.leave(payload || {}));
+  handle('watch:kick', (payload) => watchSync.kick(payload || {}));
+  handle('watch:close', (payload) => watchSync.close(payload || {}));
+  handle('watch:refreshInvite', (payload) => watchSync.refreshInvite(payload || {}));
+  handle('app:openExternal', async (url) => {
+    const target = String(url || '');
+    if (!/^https?:\/\//i.test(target)) throw new Error('仅支持打开网页链接');
+    await shell.openExternal(target);
+    return true;
+  });
+
   handle('update:status', () => updater.getStatus());
   handle('update:check', async (options) => {
     const o = options || {};
@@ -1072,7 +1093,8 @@ app.whenReady().then(async () => {
       installDir: packagedInstallDir,
       log,
     });
-    siteSync.init({
+    watchSync.init({ getDeviceId: () => siteSync.getDeviceId() });
+  siteSync.init({
       dataDir: DATA_DIR,
       log,
       onUpdate: (info) => sendToAll('site:update', info),

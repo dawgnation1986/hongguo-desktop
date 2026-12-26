@@ -1,14 +1,14 @@
 {
-  "version": "1.11.9",
-  "tag": "v1.11.9",
-  "notes": "修复点击“检测到更新”弹窗的“立即下载更新”后弹窗持续闪烁的问题。弹窗只创建一次，下载进度、速度、线路、阶段标题与按钮状态改为原位更新，不再在每次进度回调时重建整个弹窗并重复播放入场动画。",
-  "published_at": "2026-12-26T07:03:29Z",
+  "version": "1.12.0",
+  "tag": "v1.12.0",
+  "notes": "新增多人影院（Watch Together）：参照 Piik 线上放映厅思路，支持选剧创建放映厅、4 位房间码与邀请链接、可选密码、2-20 人上限、固定成员名单、桌面端同步播放与观众控制锁定、大厅与播放器侧栏聊天室、房主移出成员/刷新邀请/结束房间，以及浏览器观众通过 WebRTC 实时观看房主画面。",
+  "published_at": "2026-12-26T13:50:10Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.9-win-x64.zip",
-      "size": 185971138,
-      "sha256": "e8260140413bfc0a0666fbc3de903bdf38b8399e5a9dbcb42e12da4fc6ea170e",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.9/HongGuoDesktop-1.11.9-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.0-win-x64.zip",
+      "size": 185996571,
+      "sha256": "6c3f9f93129fca9ab760cc3d2b141ed893ab58342f07ae19fd23c96c10d94a0b",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.0/HongGuoDesktop-1.12.0-win-x64.zip"
     }
   }
 }

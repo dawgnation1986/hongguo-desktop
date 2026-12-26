@@ -24,6 +24,9 @@
           <button class="nav-item" data-nav="home">
             <span class="nav-ico" data-icon="home"></span><span class="nav-label">首页推荐</span>
           </button>
+          <button class="nav-item" data-nav="watch">
+            <span class="nav-ico" data-icon="theater"></span><span class="nav-label">多人影院</span><span class="nav-new">NEW</span>
+          </button>
           <button class="nav-item" data-nav="discover">
             <span class="nav-ico" data-icon="discover"></span><span class="nav-label">App 发现</span>
           </button>
@@ -111,6 +114,9 @@
             <div class="player-topbar">
               <button class="round-btn" id="player-back" title="返回">
                 <span class="ico" data-icon="back"></span>
+              </button>
+              <button class="player-room-pill hidden" id="player-room-pill" type="button" title="打开放映厅聊天与成员面板">
+                <span class="prp-dot"></span><span class="prp-text" id="player-room-pill-text">放映厅</span><span class="prp-badge">聊天</span>
               </button>
             </div>
 
@@ -226,6 +232,7 @@
                 <button class="ps-tab active" data-ps-tab="eps">选集</button>
                 <button class="ps-tab" data-ps-tab="summary">剧情</button>
                 <button class="ps-tab" data-ps-tab="comments">评论</button>
+                <button class="ps-tab hidden" data-ps-tab="room" id="ps-tab-room">影院</button>
               </div>
               <div class="ps-content" id="ps-content"></div>
             </aside>

@@ -128,7 +128,22 @@ contextBridge.exposeInMainWorld('hongguo', {
   app: {
     info: () => call('app:info'),
     openDataDir: () => call('app:openDataDir'),
+    openExternal: (url) => call('app:openExternal', url),
     quit: () => call('app:quit'),
+  },
+  watch: {
+    // 返回主进程原始结果包 { ok, data | error }，由渲染层解包，避免跨 contextBridge 丢失 error.code/roster
+    create: (payload) => ipcRenderer.invoke('watch:create', payload || {}),
+    info: (payload) => ipcRenderer.invoke('watch:info', payload || {}),
+    join: (payload) => ipcRenderer.invoke('watch:join', payload || {}),
+    poll: (payload) => ipcRenderer.invoke('watch:poll', payload || {}),
+    state: (payload) => ipcRenderer.invoke('watch:state', payload || {}),
+    chat: (payload) => ipcRenderer.invoke('watch:chat', payload || {}),
+    signal: (payload) => ipcRenderer.invoke('watch:signal', payload || {}),
+    leave: (payload) => ipcRenderer.invoke('watch:leave', payload || {}),
+    kick: (payload) => ipcRenderer.invoke('watch:kick', payload || {}),
+    close: (payload) => ipcRenderer.invoke('watch:close', payload || {}),
+    refreshInvite: (payload) => ipcRenderer.invoke('watch:refreshInvite', payload || {}),
   },
   update: {
     status: () => call('update:status'),

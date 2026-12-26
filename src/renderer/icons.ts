@@ -44,6 +44,12 @@
     heart: wrap('<path d="M12 20.2S4.6 15.7 4.6 9.8A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7.4 1.8c0 5.9-7.4 10.4-7.4 10.4Z"/>'),
     comment: wrap('<path d="M4 5.5h16v11H9.5L5.5 20v-3.5H4Z"/><path d="M8 9.5h8"/><path d="M8 12.5h5.5"/>'),
     share: wrap('<path d="M13.5 5.5 19 11l-5.5 5.5"/><path d="M19 11H9.2A4.7 4.7 0 0 0 4.5 15.7V19"/>'),
+    theater: wrap('<rect x="3" y="5" width="18" height="13" rx="2.6"/><path d="M8 21h8M12 18v3"/><path d="m10.3 8.8 4.2 2.7-4.2 2.7Z" fill="currentColor" stroke="none"/>'),
+    users: wrap('<circle cx="9" cy="8.2" r="3.2"/><path d="M3.5 19.5a5.5 5.5 0 0 1 11 0"/><path d="M16 5.5a3 3 0 0 1 0 5.8"/><path d="M17 14.4a4.8 4.8 0 0 1 3.5 4.6"/>'),
+    link: wrap('<path d="M10 13.8a4.2 4.2 0 0 0 6 .3l2.3-2.3a4.2 4.2 0 0 0-6-6L11 7.2"/><path d="M14 10.2a4.2 4.2 0 0 0-6-.3l-2.3 2.3a4.2 4.2 0 0 0 6 6l1.3-1.3"/>'),
+    send: wrap('<path d="m21 3.5-8.2 17-2.6-6.8-6.7-2.7Z"/><path d="M21 3.5 10.2 13.7"/>'),
+    key: wrap('<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5"/><path d="m16 7 3 3"/><path d="m18.5 4.5 3 3"/>'),
+    crown: wrap('<path d="m3.5 8 4.5 3.2L12 5l4 6.2L20.5 8l-1.7 10H5.2Z"/><path d="M6 20.5h12"/>'),
     arrowup: wrap('<path d="M12 19V5"/><path d="m6.5 10.5 5.5-5.5 5.5 5.5"/>'),
     arrowdown: wrap('<path d="M12 5v14"/><path d="m6.5 13.5 5.5 5.5 5.5-5.5"/>'),
   };
