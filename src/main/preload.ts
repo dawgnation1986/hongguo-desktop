@@ -144,6 +144,10 @@ contextBridge.exposeInMainWorld('hongguo', {
     kick: (payload) => ipcRenderer.invoke('watch:kick', payload || {}),
     close: (payload) => ipcRenderer.invoke('watch:close', payload || {}),
     refreshInvite: (payload) => ipcRenderer.invoke('watch:refreshInvite', payload || {}),
+    records: (payload) => ipcRenderer.invoke('watch:records', payload || {}),
+    getRecords: () => ipcRenderer.invoke('watch:getRecords'),
+    saveRecord: (record) => ipcRenderer.invoke('watch:saveRecord', record || {}),
+    removeRecord: (roomId) => ipcRenderer.invoke('watch:removeRecord', roomId),
   },
   update: {
     status: () => call('update:status'),

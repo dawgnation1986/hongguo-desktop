@@ -1,14 +1,14 @@
 {
-  "version": "1.12.0",
-  "tag": "v1.12.0",
-  "notes": "新增多人影院（Watch Together）：参照 Piik 线上放映厅思路，支持选剧创建放映厅、4 位房间码与邀请链接、可选密码、2-20 人上限、固定成员名单、桌面端同步播放与观众控制锁定、大厅与播放器侧栏聊天室、房主移出成员/刷新邀请/结束房间，以及浏览器观众通过 WebRTC 实时观看房主画面。",
-  "published_at": "2026-12-26T13:50:10Z",
+  "version": "1.12.1",
+  "tag": "v1.12.1",
+  "notes": "多人影院稳定性与界面重做：修复网页端退出后重进/查询房间、晚加入观众一直连接中、全屏后暂停无法继续；房主异常退出后保留房间与账号/本机记录并可重开恢复；修复更新弹窗 \\uXXXX 编码；重做播放器侧栏、桌面多人影院页与网页端界面，进度条不再压住右侧面板。",
+  "published_at": "2026-12-26T15:20:00Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.0-win-x64.zip",
-      "size": 185996571,
-      "sha256": "6c3f9f93129fca9ab760cc3d2b141ed893ab58342f07ae19fd23c96c10d94a0b",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.0/HongGuoDesktop-1.12.0-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.1-win-x64.zip",
+      "size": 186004236,
+      "sha256": "c09d79a5175658503cf3bd19d62e0a6aee05c21143b473439064cc4911bc0071",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.1/HongGuoDesktop-1.12.1-win-x64.zip"
     }
   }
 }

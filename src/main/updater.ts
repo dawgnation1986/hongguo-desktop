@@ -200,6 +200,18 @@ function validateRelease(info) {
   return info;
 }
 
+function decodeReleaseText(text) {
+  let s = String(text || '');
+  if (/\\u[0-9a-fA-F]{4}/.test(s)) {
+    try {
+      s = JSON.parse('"' + s.replace(/"/g, '\\"').replace(/\r?\n/g, '\\n') + '"');
+    } catch (_) {
+      s = s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    }
+  }
+  return s.replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
+}
+
 function normalizeGithubRelease(json) {
   if (!json || !json.tag_name) throw new Error('API 返回不是 Release');
   const version = normalizeVersion(json.tag_name);
@@ -212,7 +224,7 @@ function normalizeGithubRelease(json) {
     source: 'github-release',
     version,
     tag: json.tag_name || `v${version}`,
-    notes: json.body || '',
+    notes: decodeReleaseText(json.body || ''),
     publishedAt: json.published_at || '',
     asset: {
       name: zip.name,
@@ -234,7 +246,7 @@ function normalizeUpdateJson(json) {
     selfHosted: !!json.self_hosted,
     version: normalizeVersion(json.version),
     tag: json.tag || `v${normalizeVersion(json.version)}`,
-    notes: json.notes || '',
+    notes: decodeReleaseText(json.notes || ''),
     publishedAt: json.published_at || '',
     asset: { name: win.name || `HongGuoDesktop-${normalizeVersion(json.version)}-win-x64.zip`, size: Number(win.size) || 0, url: win.url },
     githubAssetUrl: /^https?:\/\//i.test(String(json.origin_url || '')) ? String(json.origin_url).trim() : '',

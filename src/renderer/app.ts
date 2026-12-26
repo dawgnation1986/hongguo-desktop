@@ -407,6 +407,10 @@
         hostName: '', title: '', noPassword: true, password: '', maxMembers: 6, rosterText: '', creating: false, error: '',
       },
       join: { input: '', loading: false, info: null as any, password: '', name: '', error: '', joining: false, lookupCode: '', lookupInvite: '' },
+      records: [] as any[],
+      localRecords: [] as any[],
+      recordsLoading: false,
+      restoreBusy: false,
     },
     player: null,
     msePlayer: null,
@@ -4763,6 +4767,14 @@
     });
     v.addEventListener('pause', () => {
       if (watchIsHostInPlayer()) watchScheduleHostPush(120);
+      else if (watchIsGuestControlled()) {
+        // 全屏切换或浏览器偶发暂停时自愈：只要房主仍在播放，稍后自动拉回播放状态
+        setTimeout(() => {
+          const W = state.watch;
+          if (!watchIsGuestControlled() || !W.room) return;
+          if (W.room.playing && W.room.host_online !== false && els.video.paused) watchApplyGuestState(true);
+        }, 140);
+      }
     });
     v.addEventListener('seeked', () => {
       if (watchIsHostInPlayer()) watchScheduleHostPush(120);
@@ -4781,6 +4793,10 @@
       syncDanmakuBox();
       setTimeout(syncDanmakuBox, 120);
       wakePlayerControls(true);
+      if (watchIsGuestControlled()) {
+        setTimeout(() => { if (watchIsGuestControlled()) watchApplyGuestState(true); }, 120);
+        setTimeout(() => { if (watchIsGuestControlled()) watchApplyGuestState(false); }, 420);
+      }
     });
 
     // 鼠标静止 2 秒后自动隐藏操作条，移动或操作时恢复
@@ -6161,13 +6177,14 @@
       <div class="page-head">
         <div>
           <h1 class="page-title">多人影院</h1>
-          <p class="page-sub">创建一个放映厅，邀请朋友用浏览器或桌面端一起看短剧：同步播放、房间聊天室、4 位房间码、可选密码与固定成员名单</p>
+          <p class="page-sub">创建一间放映厅，邀请朋友用浏览器或桌面客户端一起看短剧：同步播放、聊天室、4 位房间码、可选密码与固定成员名单，房主意外掉线后房间也会保留。</p>
         </div>
         <div class="watch-head-actions">
           <span class="watch-online-dot"></span><span class="watch-head-note">房间由云端同步</span>
         </div>
       </div>
       ${W.notice ? `<div class="watch-notice">${ICON('info')}<span>${esc(W.notice)}</span><button class="link-btn" type="button" data-action="watch-clear-notice">知道了</button></div>` : ''}
+      <div id="watch-records-slot">${watchRecordsHTML()}</div>
       <div class="watch-create-grid">
         <section class="watch-card watch-create-card">
           <div class="wc-head"><div class="wc-step">1</div><div><h2>创建放映厅</h2><p>选择短剧和分集，设置房间码、密码、人数与成员名单</p></div></div>
@@ -6321,7 +6338,8 @@
               <li>${isHost ? '你点击「进入放映厅并开始放映」后，播放、暂停、拖动进度、倍速和切换分集都会实时同步给房间成员。' : '房主开始放映后，点击「进入放映厅」，客户端会自动打开同一部短剧并跟随房主的进度。'}</li>
               <li>浏览器成员打开邀请链接加入后，会在网页里直接观看房主客户端推送的实时画面；网络限制导致网页画面连不上时，改用桌面客户端输入房间码即可。</li>
               <li>桌面端成员的播放控制会锁定为跟随房主，避免进度错位；音量、全屏和弹幕开关仍由自己掌握。</li>
-              <li>聊天室在房间大厅和播放器右侧「${isHost ? '影院' : '影院'}」面板都能使用；房主超过 45 秒无响应时房间会自动结束。</li>
+              <li>聊天室在房间大厅和播放器右侧「影院」面板都能使用；房主客户端意外退出或断网时，房间会保留并冻结进度，其他成员只会看到「房主暂时离线」。房主重新打开客户端后会自动恢复原房间，再进入放映厅即可继续放映；房间超过 12 小时会自动过期。</li>
+              <li>刷新邀请链接后旧链接立即失效；邀请链接和房间码已经带着全部加入信息，浏览器打开即可，不需要再手动复制房间码。</li>
             </ol>
           </section>
         </div>
@@ -6410,6 +6428,8 @@
     if (mc) mc.textContent = `${list.length} 人在线 · 点击成员卡片右上角可移出捣乱成员`;
     const sc = $('#ps-room-members-count');
     if (sc) sc.textContent = `${list.length} 人在线`;
+    const sub = $('#ps-room-sub');
+    if (sub && W.room) sub.textContent = `${W.room.title || W.room.series_name || '放映厅'} · ${list.length}/${W.room.max_members || 6} 人`;
   }
 
   function watchUpdateLobbyDOM() {
@@ -6458,8 +6478,8 @@
     W.memberId = Number(res.member_id) || 0;
     W.memberName = res.member_name || (res.room && res.room.host_name) || '';
     W.code = String(res.code || (res.room && res.room.code) || '');
-    W.inviteUrl = res.invite_url || (res.room && res.room.invite_url) || `https://hg.miyuku.dpdns.org/watch.php?room=${encodeURIComponent(W.code)}`;
-    W.inviteToken = res.invite_token || '';
+    W.inviteToken = res.invite_token || res.room && res.room.invite_token || '';
+    W.inviteUrl = res.invite_url || (res.room && res.room.invite_url) || `https://hg.miyuku.dpdns.org/watch.php?room=${encodeURIComponent(W.code)}${W.inviteToken ? `&invite=${encodeURIComponent(W.inviteToken)}` : ''}`;
     W.password = role === 'host' ? (res.password !== undefined ? res.password : prevPassword) : prevPassword;
     W.members = (res.room && res.room.members) || [];
     W.messages = [];
@@ -6541,6 +6561,8 @@
 
   function watchExitLocal(message, type = 'info') {
     const W = state.watch;
+    const removeId = Number(W.roomId) || 0;
+    if (removeId) watchRemoveLocalRecord(removeId);
     try { watchStopBroadcast(false); } catch (_) {}
     watchStopTimers();
     W.room = null;
@@ -6701,6 +6723,7 @@
         no_password: noPassword,
         max_members: maxMembers,
         roster,
+        account_id: watchAccountId(),
       });
       C.creating = false;
       W.password = res.password || password;
@@ -6716,6 +6739,7 @@
       C.error = '';
       renderWatchPage();
       watchStartPolling();
+      watchSaveActiveRecord();
       updateChrome();
       showToast(`放映厅已创建，房间码 ${W.code}`, 'success');
     } catch (e) {
@@ -6788,6 +6812,7 @@
         invite: J.lookupInvite || '',
         name,
         password,
+        account_id: watchAccountId(),
       });
       J.joining = false;
       W.password = password;
@@ -6800,6 +6825,7 @@
       J.name = '';
       renderWatchPage();
       watchStartPolling();
+      watchSaveActiveRecord();
       updateChrome();
       showToast(`已加入放映厅，房间码 ${W.code}`, 'success');
     } catch (e) {
@@ -6841,6 +6867,26 @@
     if (action === 'watch-clear-notice') {
       W.notice = '';
       renderWatchPage();
+      return true;
+    }
+    if (action === 'watch-load-records') {
+      await watchLoadRecords(false);
+      return true;
+    }
+    if (action === 'watch-record-restore') {
+      const id = Number(el.dataset.roomId) || 0;
+      const rec = (W.localRecords || []).find((r) => Number(r.room_id) === id);
+      if (rec) await watchRestoreFromRecord(rec);
+      return true;
+    }
+    if (action === 'watch-record-find') {
+      const code = String(el.dataset.code || '').replace(/\D/g, '').slice(0, 4);
+      if (code) {
+        W.join.input = code;
+        W.join.info = null;
+        W.join.error = '';
+        await watchJoinLookup();
+      }
       return true;
     }
     if (action === 'watch-clear-search') {
@@ -6935,7 +6981,18 @@
       return true;
     }
     if (action === 'watch-leave-room') {
-      await watchLeaveRoom(false);
+      if (W.role === 'host') {
+        if (!W.room) return true;
+        confirmDialog({
+          title: '结束放映厅',
+          text: '结束后所有成员都会退出放映厅，房间码与邀请链接立即失效。',
+          confirmText: '结束放映厅',
+          danger: true,
+          onConfirm: () => { watchLeaveRoom(true); },
+        });
+      } else {
+        await watchLeaveRoom(false);
+      }
       return true;
     }
     if (action === 'watch-chat-send') {
@@ -6997,6 +7054,7 @@
       W.inviteToken = res.invite_token || W.inviteToken;
       const input = $('#watch-invite-url');
       if (input) input.value = W.inviteUrl;
+      watchSaveActiveRecord();
       renderWatchLobby();
       showToast('邀请链接已刷新，旧链接已立即失效', 'success');
     } catch (e) {
@@ -7108,6 +7166,14 @@
       if (forceOverride.item_index !== undefined) idx = Number(forceOverride.item_index) || 0;
       if (forceOverride.item_id !== undefined) itemId = String(forceOverride.item_id || '');
     }
+    const rtc = W.rtc;
+    if (W.inPlayer && rtc.peers && rtc.peers.size && rtc.captureStream) {
+      const live = rtc.captureStream.getVideoTracks().some((t) => t.readyState === 'live');
+      if (!live) {
+        for (const id of Array.from(rtc.peers.keys())) watchBroadcastClosePeer(id, false);
+        rtc.captureStream = null;
+      }
+    }
     if (W.hostPushBusy) { W.hostPushPending = true; return; }
     W.hostPushBusy = true;
     W.hostLastPush = Date.now();
@@ -7149,7 +7215,12 @@
     const p = state.player;
     if (!room || W.role !== 'guest' || !W.inPlayer || state.page !== 'player' || !p) return;
     const hostIdx = Math.max(0, Number(room.playback_item_index) || 0);
-    const hostPlaying = !!room.playing;
+    const hostOffline = room.host_online === false;
+    const hostPlaying = !!room.playing && !hostOffline;
+    if (hostOffline && Number(room.state_seq) !== Number(W.guest.lastSeq)) {
+      W.guest.lastSeq = Number(room.state_seq);
+      W.guest.lastPlaying = false;
+    }
     const rate = Math.max(0.25, Math.min(4, Number(room.playback_rate) || 1));
     const target = Math.max(0, Number(room.position_ms) / 1000 || 0);
     if (!p.meta) {
@@ -7429,6 +7500,227 @@
     return res ? res.data : undefined;
   }
 
+  /* ---------- 放映厅记录：红果账号云端记录 + 本机恢复凭证 ---------- */
+
+  function watchAccountId() {
+    const p = state.profile || {};
+    return String(p.userId || p.user_id || p.uid || '').trim();
+  }
+
+  function watchParseTime(value) {
+    if (!value) return 0;
+    if (typeof value === 'number') return value;
+    const t = Date.parse(String(value).replace(' ', 'T'));
+    return Number.isFinite(t) ? t : 0;
+  }
+
+  function watchMergedRecords() {
+    const W = state.watch;
+    const map = new Map();
+    (W.records || []).forEach((r) => {
+      if (!r || !r.room_id) return;
+      map.set(Number(r.room_id), { ...r, room_id: Number(r.room_id), sortAt: watchParseTime(r.updated_at), hasLocal: false });
+    });
+    (W.localRecords || []).forEach((l) => {
+      if (!l || !l.room_id) return;
+      const k = Number(l.room_id);
+      const cur: any = map.get(k) || {};
+      const series = l.series || {};
+      map.set(k, {
+        ...cur,
+        room_id: k,
+        code: cur.code || l.code || '',
+        role: cur.role || l.role || 'host',
+        title: cur.title || l.title || series.name || '放映厅',
+        series_name: cur.series_name || series.name || '',
+        cover: cur.cover || series.cover || '',
+        host_name: cur.host_name || l.host_name || l.member_name || '房主',
+        member_name: cur.member_name || l.member_name || '',
+        status: cur.status || 'open',
+        hasLocal: true,
+        local: l,
+        sortAt: Math.max(Number(cur.sortAt) || 0, Number(l.updated_at) || 0),
+      });
+    });
+    return Array.from(map.values()).sort((a: any, b: any) => (Number(b.sortAt) || 0) - (Number(a.sortAt) || 0));
+  }
+
+  function watchRecordTimeText(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function watchRecordsHTML() {
+    const items = watchMergedRecords();
+    const cards = items.length
+      ? items
+          .slice(0, 8)
+          .map((it: any) => {
+            const closed = it.status === 'closed';
+            const isHost = it.role === 'host';
+            const offline = it.host_online === false && !closed;
+            let stateText = closed ? '已结束' : offline ? '房主暂时离线' : it.playing ? '放映中' : isHost ? '本机可恢复' : '等待开始';
+            let action = '';
+            if (!closed && it.hasLocal && it.local && it.local.token) {
+              action = `<button class="btn small primary" type="button" data-action="watch-record-restore" data-room-id="${esc(String(it.room_id))}">${isHost ? '恢复放映厅' : '重新进入'}</button>`;
+            } else if (!closed && it.code) {
+              action = `<button class="btn small" type="button" data-action="watch-record-find" data-code="${esc(String(it.code))}">用房间码查询</button>`;
+            }
+            return `<div class="watch-record ${closed ? 'is-closed' : ''}">
+              <div class="wr-cover">${coverTag(it.cover, 'wr-img')}</div>
+              <div class="wr-main">
+                <div class="wr-title">${esc(it.title || '放映厅')} <span class="wr-code">${esc(it.code || '')}</span></div>
+                <div class="wr-sub">${isHost ? '我创建的' : '我加入的'} · ${esc(it.series_name || '')}${it.member_name ? ` · ${esc(it.member_name)}` : ''}${it.sortAt ? ` · ${esc(watchRecordTimeText(it.sortAt))}` : ''}</div>
+              </div>
+              <div class="wr-side">
+                <span class="watch-pill ${closed ? 'end' : offline ? 'warn' : it.playing ? 'live' : 'wait'}">${esc(stateText)}</span>
+                ${action}
+              </div>
+            </div>`;
+          })
+          .join('')
+      : `<div class="watch-record-empty">还没有放映厅记录。创建或加入一次放映厅后，这里会保留记录；就算客户端意外退出，重新打开也能恢复上次的放映厅。</div>`;
+    return `<section class="watch-card watch-records-card">
+      <div class="wc-label"><span>我的放映厅记录</span><span class="wc-label-note">${watchAccountId() ? '已绑定当前红果账号，同时保存在本机' : '保存在本机。登录红果账号后会同步到账号记录'}</span>
+        <button class="btn small ghost" type="button" data-action="watch-load-records" ${state.watch.recordsLoading ? 'disabled' : ''}>${state.watch.recordsLoading ? '读取中…' : '刷新记录'}</button>
+      </div>
+      <div class="watch-record-list">${cards}</div>
+    </section>`;
+  }
+
+  function watchUpdateRecordsDOM() {
+    if (state.page !== 'watch' || state.watch.room) return;
+    const slot = $('#watch-records-slot');
+    if (slot) slot.innerHTML = watchRecordsHTML();
+  }
+
+  async function watchSaveActiveRecord() {
+    const W = state.watch;
+    if (!W.room || !W.roomId || !W.token) return;
+    const rec = {
+      room_id: Number(W.roomId),
+      code: W.code,
+      invite: W.inviteToken || '',
+      invite_url: W.inviteUrl || '',
+      password: W.password || '',
+      role: W.role,
+      token: W.token,
+      member_id: W.memberId,
+      member_name: W.memberName || W.room.host_name || '',
+      host_name: W.room.host_name || '',
+      title: W.room.title || '',
+      series: W.series || null,
+      account_id: watchAccountId(),
+      updated_at: Date.now(),
+    };
+    try {
+      const list = await watchInvoke('saveRecord', rec);
+      if (Array.isArray(list)) W.localRecords = list;
+    } catch (_) {}
+    watchUpdateRecordsDOM();
+  }
+
+  async function watchRemoveLocalRecord(roomId) {
+    const id = Number(roomId) || 0;
+    if (!id) return;
+    const W = state.watch;
+    W.localRecords = (W.localRecords || []).filter((r) => Number(r.room_id) !== id);
+    try {
+      const list = await watchInvoke('removeRecord', id);
+      if (Array.isArray(list)) W.localRecords = list;
+    } catch (_) {}
+    watchUpdateRecordsDOM();
+  }
+
+  async function watchLoadRecords(autoRestore = true) {
+    const W = state.watch;
+    if (W.recordsLoading || !window.hongguo || !window.hongguo.watch) return;
+    W.recordsLoading = true;
+    watchUpdateRecordsDOM();
+    try {
+      try {
+        const local = await watchInvoke('getRecords');
+        W.localRecords = Array.isArray(local) ? local : [];
+      } catch (_) {}
+      const aid = watchAccountId();
+      if (aid) {
+        try {
+          const res = await watchInvoke('records', { account_id: aid });
+          W.records = (res && Array.isArray(res.items)) ? res.items : [];
+        } catch (_) {}
+      } else {
+        W.records = [];
+      }
+    } finally {
+      W.recordsLoading = false;
+      watchUpdateRecordsDOM();
+    }
+    if (!autoRestore || W.room || W.restoreBusy) return;
+    const serverMap = new Map((W.records || []).map((r) => [Number(r.room_id), r]));
+    for (const rec of (W.localRecords || []).slice()) {
+      if (!rec || !rec.token || !rec.room_id || rec.role !== 'host') continue;
+      const srv = serverMap.get(Number(rec.room_id));
+      if (srv && srv.status === 'closed') {
+        await watchRemoveLocalRecord(rec.room_id);
+        continue;
+      }
+      await watchRestoreFromRecord(rec);
+      break;
+    }
+  }
+
+  async function watchRestoreFromRecord(rec) {
+    const W = state.watch;
+    if (!rec || !rec.token || !rec.room_id || W.room || W.restoreBusy) return;
+    W.restoreBusy = true;
+    try {
+      const res = await watchInvoke('poll', { room_id: Number(rec.room_id), token: rec.token, since_message_id: 0, include_series: true });
+      if (!res || !res.room) { const e: any = new Error('没有读取到放映厅信息'); e.code = 'EMPTY'; throw e; }
+      if (res.room.status === 'closed') { const e: any = new Error('放映厅已结束'); e.code = 'CLOSED'; throw e; }
+      const role = rec.role === 'host' ? 'host' : 'guest';
+      const code = rec.code || res.room.code || '';
+      const invite = rec.invite || '';
+      const inviteUrl = rec.invite_url || `https://hg.miyuku.dpdns.org/watch.php?room=${encodeURIComponent(code)}${invite ? `&invite=${encodeURIComponent(invite)}` : ''}`;
+      W.password = rec.password || '';
+      const payload: any = {
+        room: res.room,
+        room_id: Number(rec.room_id),
+        code,
+        invite_token: invite,
+        invite_url: inviteUrl,
+        member_id: rec.member_id,
+        member_name: rec.member_name,
+      };
+      if (role === 'host') payload.host_token = rec.token; else payload.member_token = rec.token;
+      applyWatchSession(payload, role);
+      W.series = res.room.series || rec.series || W.series;
+      W.inviteToken = invite;
+      W.inviteUrl = inviteUrl;
+      W.notice = role === 'host'
+        ? `已自动恢复上次的放映厅（房间码 ${W.code}）。放映进度已保留，进入放映厅即可继续放映。`
+        : `已重新连接上次加入的放映厅（房间码 ${W.code}）。`;
+      watchAppendMessages(res.messages || []);
+      watchStartPolling();
+      await watchSaveActiveRecord();
+      if (state.page === 'watch') renderWatchPage();
+      watchUpdateRecordsDOM();
+      if (role === 'host' || state.page !== 'watch') {
+        showToast(role === 'host' ? `已恢复上次的放映厅 ${W.code}，可继续放映` : `已重新连接放映厅 ${W.code}`, 'success');
+      }
+    } catch (e) {
+      const code = (e && e.code) || '';
+      if (code === 'CLOSED' || code === 'AUTH' || code === 'LEFT' || code === 'KICKED') {
+        await watchRemoveLocalRecord(rec.room_id);
+        if (code === 'CLOSED') showToast('上次的放映厅已结束，记录已更新', 'info');
+      }
+    } finally {
+      W.restoreBusy = false;
+    }
+  }
+
   /* ---------- 播放器内放映厅 UI ---------- */
 
   function syncPlayerWatchUI() {
@@ -7484,7 +7776,7 @@
       <div class="ps-room-head">
         <div class="ps-room-head-main">
           <div class="ps-room-title">${ICON('theater')}<span>放映厅 ${esc(W.code)}</span><span class="watch-pill ${st.cls} ps-room-status">${esc(st.label)}</span></div>
-          <div class="ps-room-sub">${esc(r.title || r.series_name || '放映厅')} · ${(W.members || []).length}/${r.max_members || 6} 人</div>
+          <div class="ps-room-sub" id="ps-room-sub">${esc(r.title || r.series_name || '放映厅')} · ${(W.members || []).length}/${r.max_members || 6} 人</div>
         </div>
         <div class="ps-room-head-actions">
           <button class="btn small ghost" type="button" data-action="watch-copy-code">${ICON('link')}<span>复制码</span></button>
@@ -7547,13 +7839,22 @@
     return text;
   }
 
+  function decodeUpdateNotes(raw: any): string {
+    let s = String(raw || '');
+    if (/\\u[0-9a-fA-F]{4}/.test(s)) {
+      try { s = JSON.parse('"' + s.replace(/"/g, '\\"').replace(/\r?\n/g, '\\n') + '"'); }
+      catch (_) { s = s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))); }
+    }
+    return s.replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
+  }
+
   function updateBlockHtml() {
     const u = state.update || {};
     const phase = u.phase || 'idle';
     const pct = phase === 'downloading' ? Math.max(0, Math.min(99, progressPercent(u.progress))) : progressPercent(u.progress);
     const busy = ['checking', 'downloading', 'verifying', 'extracting', 'comparing', 'applying'].includes(phase);
     const latest = u.latestVersion || '';
-    const notes = u.notes ? String(u.notes).split('\n').slice(0, 6).join('<br />') : '';
+    const notes = u.notes ? esc(decodeUpdateNotes(u.notes)).split('\n').slice(0, 6).join('<br />') : '';
     const plan = u.plan || null;
     const changed = plan && typeof plan.changed === 'number' ? plan.changed : (plan && Array.isArray(plan.changed) ? plan.changed.length : 0);
     const mirrorName = u.mirror || '';
@@ -7692,7 +7993,7 @@
       : phase === 'ready' ? '更新已就绪'
       : phase === 'error' ? '更新失败'
       : '新版本可用';
-    const notes = String(u.notes || '').split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 12);
+    const notes = decodeUpdateNotes(u.notes).split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 12);
     let stateHtml = '';
     if (phase === 'downloading') {
       stateHtml = `<div class="update-progress update-dialog-progress"><div class="update-progress-bar"><span style="width:${pct}%"></span></div><div class="update-meta">${pct}% · ${esc(fmtSize(u.downloaded || 0))} / ${esc(fmtSize(u.total || 0))}${u.speed ? ` · ${esc(fmtSize(u.speed))}/s` : ''}${u.mirror ? ` · ${esc(u.mirror)}` : ''}</div></div><p class="update-dialog-tip">更新包会在后台继续下载，下载完成后会提示你重启并更新。</p>`;
@@ -9719,6 +10020,8 @@
     renderPage();
     // 拉取云端用户协议：首次使用或云端版本更新时弹出，同意后才能继续使用
     loadAgreementInfo(false, true).catch(() => {});
+    // 启动后读取账号与本机放映厅记录；如果上次是房主且房间仍保留，会自动重连并恢复房间
+    setTimeout(() => { watchLoadRecords(true).catch(() => {}); }, 600);
   }
 
   if (document.readyState === 'loading') {

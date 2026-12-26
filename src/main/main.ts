@@ -945,6 +945,10 @@ function registerIpc() {
   handle('watch:kick', (payload) => watchSync.kick(payload || {}));
   handle('watch:close', (payload) => watchSync.close(payload || {}));
   handle('watch:refreshInvite', (payload) => watchSync.refreshInvite(payload || {}));
+  handle('watch:records', (payload) => watchSync.records(payload || {}));
+  handle('watch:getRecords', () => watchSync.getRecords());
+  handle('watch:saveRecord', (record) => watchSync.saveRecord(record || {}));
+  handle('watch:removeRecord', (roomId) => watchSync.removeRecord(roomId));
   handle('app:openExternal', async (url) => {
     const target = String(url || '');
     if (!/^https?:\/\//i.test(target)) throw new Error('仅支持打开网页链接');
@@ -1093,7 +1097,7 @@ app.whenReady().then(async () => {
       installDir: packagedInstallDir,
       log,
     });
-    watchSync.init({ getDeviceId: () => siteSync.getDeviceId() });
+    watchSync.init({ getDeviceId: () => siteSync.getDeviceId(), dataDir: DATA_DIR });
   siteSync.init({
       dataDir: DATA_DIR,
       log,
