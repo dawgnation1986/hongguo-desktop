@@ -8513,6 +8513,7 @@ body[data-theme="card"] .me-recent-bar {
 .update-dialog-version i { font-style: normal; color: var(--text-3); }
 .update-dialog-version b { color: #ffb066; }
 .update-dialog-body { padding: 17px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 13px; }
+.update-dialog-state { display: flex; flex-direction: column; gap: 13px; }
 .update-dialog-notes h4 { margin: 0 0 7px; font-size: 12px; font-weight: 700; color: var(--text-2); letter-spacing: 0.3px; }
 .update-dialog-notes p { margin: 0 0 5px; font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
 .update-dialog-tip { margin: 0; font-size: 12px; color: var(--text-3); line-height: 1.7; }

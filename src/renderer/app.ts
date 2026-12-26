@@ -5933,18 +5933,27 @@
     if (dismiss && u.latestVersion) state.updateDismissedVersion = String(u.latestVersion);
     state.updateDialogVersion = '';
     const root = $('#update-dialog-root');
-    if (root) root.innerHTML = '';
+    if (root) {
+      root.innerHTML = '';
+      delete root.dataset.dialogVersion;
+    }
   }
 
   function renderUpdateDialog() {
     const root = $('#update-dialog-root');
     if (!root) return;
-    if (!state.updateDialogVersion) { root.innerHTML = ''; return; }
+    if (!state.updateDialogVersion) {
+      root.innerHTML = '';
+      delete root.dataset.dialogVersion;
+      return;
+    }
     const u = state.update || {};
     const phase = u.phase || 'available';
     const latest = String(u.latestVersion || state.updateDialogVersion || '');
     const current = String(u.currentVersion || state.appInfo.version || '');
     const pct = Math.max(0, Math.min(100, progressPercent(u.progress)));
+    const plan = u.plan || null;
+    const changed = plan && typeof plan.changed === 'number' ? plan.changed : (plan && Array.isArray(plan.changed) ? plan.changed.length : 0);
     const headTitle = phase === 'available' ? `发现新版本 v${latest}`
       : phase === 'downloading' ? `正在下载新版本 v${latest}`
       : phase === 'verifying' || phase === 'extracting' || phase === 'comparing' ? `正在准备新版本 v${latest}`
@@ -5957,15 +5966,12 @@
       : phase === 'error' ? '更新失败'
       : '新版本可用';
     const notes = String(u.notes || '').split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 12);
-    const notesHtml = notes.length ? `<div class="update-dialog-notes"><h4>更新内容</h4>${notes.map((line) => `<p>${esc(line)}</p>`).join('')}</div>` : '';
     let stateHtml = '';
     if (phase === 'downloading') {
       stateHtml = `<div class="update-progress update-dialog-progress"><div class="update-progress-bar"><span style="width:${pct}%"></span></div><div class="update-meta">${pct}% · ${esc(fmtSize(u.downloaded || 0))} / ${esc(fmtSize(u.total || 0))}${u.speed ? ` · ${esc(fmtSize(u.speed))}/s` : ''}${u.mirror ? ` · ${esc(u.mirror)}` : ''}</div></div><p class="update-dialog-tip">更新包会在后台继续下载，下载完成后会提示你重启并更新。</p>`;
     } else if (phase === 'verifying' || phase === 'extracting' || phase === 'comparing') {
       stateHtml = `<div class="update-progress update-dialog-progress"><div class="update-progress-bar indeterminate"><span></span></div><div class="update-meta">${esc(updateStatusText(u))}</div></div>`;
     } else if (phase === 'ready') {
-      const plan = u.plan || null;
-      const changed = plan && typeof plan.changed === 'number' ? plan.changed : (plan && Array.isArray(plan.changed) ? plan.changed.length : 0);
       stateHtml = `<div class="update-dialog-ready">${ICON('check')}<div><b>更新包已下载并通过 SHA256 校验</b><span>${plan ? `共 ${esc(String(plan.total || 0))} 个文件，其中 ${esc(String(changed))} 个文件有变化${plan.changedBytes ? `（约 ${esc(fmtSize(plan.changedBytes))}）` : ''}` : '重启后将替换有变化的文件'}${u.mirror ? ` · 线路：${esc(u.mirror)}` : ''}</span></div></div>`;
     } else if (phase === 'error') {
       stateHtml = `<div class="update-error update-dialog-error">${esc(u.error || '更新失败，请稍后重试')}</div>`;
@@ -5973,7 +5979,7 @@
       stateHtml = `<div class="update-dialog-tip">应用即将退出，独立更新进程会完成文件替换并自动启动新版本。</div>`;
     }
     let actions = '';
-    if (phase === 'ready' && !(u.plan && u.plan.previewOnly)) {
+    if (phase === 'ready' && !(plan && plan.previewOnly)) {
       actions = `<button class="btn ghost" data-action="update-dialog-dismiss">稍后再说</button><button class="btn primary" data-action="update-dialog-apply">${ICON('check')}<span>立即重启更新</span></button>`;
     } else if (phase === 'available' || phase === 'error') {
       actions = `<button class="btn ghost" data-action="update-dialog-dismiss">稍后再说</button><button class="btn primary" data-action="update-dialog-download">${ICON('download')}<span>${phase === 'error' ? '重试下载' : '立即下载更新'}</span></button>`;
@@ -5982,16 +5988,69 @@
     } else {
       actions = `<button class="btn ghost" data-action="update-dialog-settings">${ICON('refresh')}<span>查看更新设置</span></button><button class="btn ghost" data-action="update-dialog-dismiss">${phase === 'ready' ? '稍后再说' : '后台继续，先关闭'}</button>`;
     }
-    root.innerHTML = `<div class="update-dialog-mask"></div>
-      <div class="update-dialog" role="dialog" aria-modal="true" aria-label="${esc(headTitle)}">
-        <div class="update-dialog-head">
-          <div><span class="update-dialog-kicker">${esc(kicker)}</span><h2>${esc(headTitle)}</h2><p class="update-dialog-version"><span>当前版本 v${esc(current)}</span><i>→</i><b>v${esc(latest)}</b>${u.publishedAt ? `<span class="muted"> · ${esc(fmtSiteTime(u.publishedAt))}</span>` : ''}</p></div>
-          <button class="icon-btn" data-action="update-dialog-dismiss" title="稍后再说">${ICON('close')}</button>
-        </div>
-        <div class="update-dialog-body">${stateHtml}${notesHtml}</div>
-        <div class="update-dialog-foot">${actions}</div>
-      </div>`;
-    injectIcons(root);
+
+    // 弹窗只在首次出现时创建一次；下载进度等状态更新只改对应文本和进度条，避免整窗重建导致闪烁
+    let dialog = root.querySelector('.update-dialog');
+    if (!dialog || root.dataset.dialogVersion !== String(state.updateDialogVersion)) {
+      root.dataset.dialogVersion = String(state.updateDialogVersion);
+      root.innerHTML = `<div class="update-dialog-mask"></div>
+        <div class="update-dialog" role="dialog" aria-modal="true">
+          <div class="update-dialog-head">
+            <div><span class="update-dialog-kicker"></span><h2></h2><p class="update-dialog-version"></p></div>
+            <button class="icon-btn" data-action="update-dialog-dismiss" title="稍后再说">${ICON('close')}</button>
+          </div>
+          <div class="update-dialog-body"><div class="update-dialog-state"></div><div class="update-dialog-notes"></div></div>
+          <div class="update-dialog-foot"></div>
+        </div>`;
+      injectIcons(root);
+      dialog = root.querySelector('.update-dialog');
+    }
+    if (!dialog) return;
+    dialog.setAttribute('aria-label', headTitle);
+    const kickerEl = root.querySelector('.update-dialog-kicker');
+    if (kickerEl) kickerEl.textContent = kicker;
+    const titleEl = root.querySelector('.update-dialog-head h2');
+    if (titleEl) titleEl.textContent = headTitle;
+    const verEl = root.querySelector('.update-dialog-version');
+    const verSig = `${current}|${latest}|${u.publishedAt || ''}`;
+    if (verEl && verEl.dataset.sig !== verSig) {
+      verEl.dataset.sig = verSig;
+      verEl.innerHTML = `<span>当前版本 v${esc(current)}</span><i>→</i><b>v${esc(latest)}</b>${u.publishedAt ? `<span class="muted"> · ${esc(fmtSiteTime(u.publishedAt))}</span>` : ''}`;
+    }
+    const notesEl = root.querySelector('.update-dialog-notes');
+    const notesSig = notes.join('\n');
+    if (notesEl && notesEl.dataset.sig !== notesSig) {
+      notesEl.dataset.sig = notesSig;
+      notesEl.style.display = notes.length ? '' : 'none';
+      notesEl.innerHTML = notes.length ? `<h4>更新内容</h4>${notes.map((line) => `<p>${esc(line)}</p>`).join('')}` : '';
+    }
+    const stateEl = root.querySelector('.update-dialog-state');
+    const stateSig = [
+      phase,
+      phase === 'error' ? (u.error || '') : '',
+      phase === 'ready' ? `${plan ? `${plan.total || 0}:${changed}:${plan.changedBytes || 0}:${plan.previewOnly ? 1 : 0}` : 'none'}:${u.mirror || ''}` : '',
+      phase === 'verifying' || phase === 'extracting' || phase === 'comparing' ? updateStatusText(u) : '',
+    ].join('|');
+    if (stateEl) {
+      if (stateEl.dataset.sig !== stateSig) {
+        stateEl.dataset.sig = stateSig;
+        stateEl.style.display = stateHtml ? '' : 'none';
+        stateEl.innerHTML = stateHtml;
+        injectIcons(stateEl);
+      }
+      if (phase === 'downloading') {
+        const bar = stateEl.querySelector('.update-dialog-progress .update-progress-bar span');
+        if (bar) bar.style.width = `${pct}%`;
+        const meta = stateEl.querySelector('.update-dialog-progress .update-meta');
+        if (meta) meta.textContent = `${pct}% · ${fmtSize(u.downloaded || 0)} / ${fmtSize(u.total || 0)}${u.speed ? ` · ${fmtSize(u.speed)}/s` : ''}${u.mirror ? ` · ${u.mirror}` : ''}`;
+      }
+    }
+    const footEl = root.querySelector('.update-dialog-foot');
+    if (footEl && footEl.dataset.sig !== actions) {
+      footEl.dataset.sig = actions;
+      footEl.innerHTML = actions;
+      injectIcons(footEl);
+    }
   }
 
   const SETTINGS_SECTIONS = [

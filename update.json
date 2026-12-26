@@ -1,14 +1,14 @@
 {
-  "version": "1.11.8",
-  "tag": "v1.11.8",
-  "notes": "修复播放页面全屏或普通模式下控制条自动隐藏后，左下角剧集介绍信息与右侧竖排操作栏（点赞、收藏、评论、声音、暂停/播放、全屏）未同步隐藏的问题；现在悬浮信息与控制条一起淡出并禁用点击，移动鼠标或操作时同步恢复显示。",
-  "published_at": "2026-12-26T06:53:39Z",
+  "version": "1.11.9",
+  "tag": "v1.11.9",
+  "notes": "修复点击“检测到更新”弹窗的“立即下载更新”后弹窗持续闪烁的问题。弹窗只创建一次，下载进度、速度、线路、阶段标题与按钮状态改为原位更新，不再在每次进度回调时重建整个弹窗并重复播放入场动画。",
+  "published_at": "2026-12-26T07:03:29Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.11.8-win-x64.zip",
-      "size": 185970009,
-      "sha256": "5341c55ecc87a0383f396f081c464e4e109e39fed899bd58f961d89a484ec254",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.8/HongGuoDesktop-1.11.8-win-x64.zip"
+      "name": "HongGuoDesktop-1.11.9-win-x64.zip",
+      "size": 185971138,
+      "sha256": "e8260140413bfc0a0666fbc3de903bdf38b8399e5a9dbcb42e12da4fc6ea170e",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.9/HongGuoDesktop-1.11.9-win-x64.zip"
     }
   }
 }
