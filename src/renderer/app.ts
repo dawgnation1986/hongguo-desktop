@@ -6056,14 +6056,18 @@
     const st = state.site || {};
     const unread = Number(st.unread) || 0;
     return `<div class="settings-card">
-      <div class="settings-card-head"><h3>问题反馈与建议</h3><p>一键反馈使用中遇到的问题或功能建议，客户端会自动附带设备与版本信息，回复会通过通知铃铛送达</p></div>
+      <div class="settings-card-head"><h3>问题反馈与建议</h3><p>一键反馈使用中遇到的问题或功能建议。客户端默认采集系统、CPU、内存、屏幕、显卡概要与运行占用用于诊断，回复会通过通知铃铛送达</p></div>
       <div class="fb-form-grid">
         <div class="field-block"><label>反馈类型</label><select class="form-select" id="fb-type"><option value="suggestion">功能建议</option><option value="bug">问题反馈</option><option value="other">其他</option></select></div>
         <div class="field-block"><label>联系方式（可选）</label><input class="form-input" id="fb-contact" type="text" placeholder="QQ / 微信 / 邮箱，方便进一步沟通" /></div>
         <div class="field-block full"><label>标题（可选）</label><input class="form-input" id="fb-title" type="text" maxlength="80" placeholder="一句话概括问题或建议" /></div>
         <div class="field-block full"><label>详细描述</label><textarea class="form-input fb-textarea" id="fb-content" maxlength="2000" placeholder="请描述问题出现的步骤、现象或你希望新增的功能…"></textarea></div>
       </div>
-      <div class="fb-form-foot"><div class="fb-device-line">设备 ID：<code>${esc(st.deviceId || '正在注册…')}</code> · 客户端 v${esc(state.appInfo.version || '')}</div><button class="btn primary" data-action="feedback-submit">${ICON('check')}<span>提交反馈</span></button></div>
+      <div class="fb-diag-options">
+        <label class="fb-diag-option"><input type="checkbox" id="fb-send-full-device" /><span class="fb-diag-text"><strong>附带完整设备信息</strong><small>显卡明细、显示器参数、磁盘空间、网卡与进程占用等完整快照</small></span></label>
+        <label class="fb-diag-option"><input type="checkbox" id="fb-send-logs" /><span class="fb-diag-text"><strong>附带最近 10 分钟日志</strong><small>data/app.log 与更新日志中最近 10 分钟的记录，便于定位报错</small></span></label>
+      </div>
+      <div class="fb-form-foot"><div class="fb-device-line">设备 ID：<code>${esc(st.deviceId || '正在注册…')}</code> · 客户端 v${esc(state.appInfo.version || '')} · 默认已采集设备与运行时诊断数据</div><button class="btn primary" data-action="feedback-submit">${ICON('check')}<span>提交反馈</span></button></div>
     </div>
     <div class="settings-card">
       <div class="settings-card-head settings-card-head-row"><div><h3>我的反馈记录</h3><p>查看处理状态与反馈回复，点击任意一条查看完整详情</p></div><div class="settings-inline-actions"><button class="btn ghost small" data-action="site-refresh">${ICON('refresh')}<span>刷新</span></button><button class="btn ghost small" data-action="open-notifications">${ICON('comment')}<span>通知中心<span id="fb-notif-count">${unread ? ` (${unread})` : ''}</span></span></button></div></div>
@@ -6206,12 +6210,16 @@
     const contentEl = $('#fb-content');
     const content = contentEl ? contentEl.value.trim() : '';
     if (content.length < 2) { showToast('请填写至少 2 个字的反馈内容', 'info'); return; }
+    const fullDeviceEl = $('#fb-send-full-device') as HTMLInputElement | null;
+    const logsEl = $('#fb-send-logs') as HTMLInputElement | null;
     try {
       const res = await window.hongguo.site.submitFeedback({
         type: typeEl ? typeEl.value : 'suggestion',
         title: ($('#fb-title') && $('#fb-title').value.trim()) || '',
         content,
         contact: ($('#fb-contact') && $('#fb-contact').value.trim()) || '',
+        sendFullDevice: !!(fullDeviceEl && fullDeviceEl.checked),
+        sendRecentLogs: !!(logsEl && logsEl.checked),
       });
       showToast((res && res.message) || '反馈已提交，感谢你的建议', 'success');
       collectSettingsForm();
