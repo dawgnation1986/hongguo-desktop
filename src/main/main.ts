@@ -16,6 +16,7 @@ const cloud = require('./cloud');
 const updater = require('./updater');
 const siteSync = require('./site-sync');
 const watchSync = require('./watch-sync');
+const watchH264 = require('./watch-h264');
 const recovery = require('./recovery');
 
 const DATA_DIR = process.env.HONGGUO_DATA_DIR
@@ -939,6 +940,9 @@ function registerIpc() {
   handle('watch:join', (payload) => watchSync.join(payload || {}));
   handle('watch:poll', (payload) => watchSync.poll(payload || {}));
   handle('watch:state', (payload) => watchSync.state(payload || {}));
+  handle('watch:hostAsset', (payload) => watchSync.hostAsset(payload || {}));
+  handle('watch:h264Prepare', (payload) => watchH264.enqueue(payload || {}));
+  handle('watch:appAsset', (vid, quality) => appSdk.resolvePlayAsset(vid, quality || '720p'));
   handle('watch:chat', (payload) => watchSync.chat(payload || {}));
   handle('watch:signal', (payload) => watchSync.signal(payload || {}));
   handle('watch:leave', (payload) => watchSync.leave(payload || {}));
@@ -1098,6 +1102,7 @@ app.whenReady().then(async () => {
       log,
     });
     watchSync.init({ getDeviceId: () => siteSync.getDeviceId(), dataDir: DATA_DIR });
+    watchH264.init({ appSdk, watchSync, appRoot: path.join(__dirname, '..', '..'), dataDir: DATA_DIR, log });
   siteSync.init({
       dataDir: DATA_DIR,
       log,
@@ -1174,6 +1179,7 @@ app.on('before-quit', () => {
     updateTimer = null;
   }
   try { appSdk.stopVideoWorkers(); } catch (_) {}
+  try { watchH264.stop(); } catch (_) {}
   try { siteSync.destroy(); } catch (_) {}
   destroyTray();
   shutdownAux();

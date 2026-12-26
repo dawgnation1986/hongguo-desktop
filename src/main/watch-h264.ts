@@ -1,0 +1,224 @@
+// @ts-nocheck
+'use strict';
+
+/**
+ * 多人影院网页端兼容片源：房主本机把当前集/后续集的 HEVC 片源用内置 ffmpeg 转成 360p H.264，
+ * 再分片上传到官网临时缓存，让没有 HEVC 解码能力的浏览器也能原生播放。
+ * 转码与上传都在后台串行执行，不阻塞房主播放和操作同步。
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+let appSdk = null;
+let watchSync = null;
+let appRoot = '';
+let uploadDir = '';
+let log = () => {};
+const queue = [];
+const queuedKeys = new Set();
+const doneMap = new Map();
+let running = false;
+let activeChild = null;
+
+function init(opts = {}) {
+  appSdk = opts.appSdk || null;
+  watchSync = opts.watchSync || null;
+  appRoot = opts.appRoot || '';
+  log = typeof opts.log === 'function' ? opts.log : () => {};
+  const dataDir = opts.dataDir || process.cwd();
+  uploadDir = path.join(dataDir, 'watch-h264');
+  try { fs.mkdirSync(uploadDir, { recursive: true }); } catch (_) {}
+}
+
+function findFfmpeg() {
+  const isWin = process.platform === 'win32';
+  const name = isWin ? 'ffmpeg.exe' : 'ffmpeg';
+  const cands = [];
+  if (process.env.FFMPEG_PATH) cands.push(process.env.FFMPEG_PATH);
+  if (isWin) {
+    if (process.resourcesPath) cands.push(path.join(process.resourcesPath, 'bin', name));
+    if (appRoot) cands.push(path.join(appRoot, 'vendor', name));
+    cands.push(path.join(__dirname, '..', '..', 'vendor', name));
+  } else {
+    cands.push('ffmpeg', '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg');
+  }
+  for (const c of cands) {
+    if (!c) continue;
+    if (c === 'ffmpeg' || c.startsWith('/')) {
+      if (c === 'ffmpeg') return c;
+      if (fs.existsSync(c)) return c;
+    } else if (fs.existsSync(c)) return c;
+  }
+  return name;
+}
+
+function runFfmpeg(src, out) {
+  return new Promise((resolve, reject) => {
+    const bin = findFfmpeg();
+    const tmp = out.replace(/\.mp4$/i, '') + '.part.mp4';
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    const args = [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', src,
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30',
+      '-vf', 'scale=-2:360', '-profile:v', 'main',
+      '-c:a', 'aac', '-b:a', '64k', '-ac', '2',
+      '-movflags', '+faststart', '-max_muxing_queue_size', '1024',
+      '-f', 'mp4',
+      tmp,
+    ];
+    let child;
+    try { child = spawn(bin, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }); }
+    catch (e) { reject(new Error('无法启动转码组件：' + ((e && e.message) || e))); return; }
+    activeChild = child;
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (_) {}
+      finish(new Error('片源转码超时'));
+    }, 180000);
+    function finish(err) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      if (err) { try { fs.rmSync(tmp, { force: true }); } catch (_) {} reject(err); return; }
+      try {
+        fs.renameSync(tmp, out);
+        resolve(out);
+      } catch (e) { reject(new Error('转码结果写入失败：' + ((e && e.message) || e))); }
+    }
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-2000);
+    });
+    child.on('error', (e) => finish(new Error('转码组件启动失败：' + ((e && e.message) || e))));
+    child.on('close', (code) => {
+      if (code === 0) {
+        try { if (fs.statSync(tmp).size > 20000) { finish(null); return; } } catch (_) {}
+        finish(new Error('转码结果为空'));
+      } else {
+        finish(new Error('片源转码失败：' + (stderr || ('exit ' + code)).slice(0, 300)));
+      }
+    });
+  });
+}
+
+const CHUNK_SIZE = 1200 * 1024;
+
+async function uploadFile(job, file) {
+  const total = fs.statSync(file).size;
+  let offset = 0;
+  let restarts = 0;
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    while (offset < total) {
+      const len = Math.min(CHUNK_SIZE, total - offset);
+      const buf = Buffer.allocUnsafe(len);
+      fs.readSync(fd, buf, 0, len, offset);
+      const end = offset + len;
+      let res;
+      try {
+        res = await watchSync.h264Chunk({
+          room_id: job.roomId,
+          token: job.token,
+          item_id: job.itemId,
+          offset,
+          total,
+          eof: end >= total,
+          data: buf.toString('base64'),
+        });
+      } catch (e) {
+        if (e && e.code === 'OFFSET_MISMATCH' && restarts < 2) {
+          restarts++;
+          offset = 0;
+          continue;
+        }
+        throw e;
+      }
+      const status = res && res.status;
+      if (status === 'ready') return { total, chunks: restarts + 1 };
+      const got = Number(res && res.offset);
+      offset = Number.isFinite(got) && got > offset ? got : end;
+    }
+    return { total };
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+  }
+}
+
+async function processJob(job) {
+  if (!appSdk || !watchSync) throw new Error('视频转码模块未初始化');
+  const meta = await appSdk.preparePlayback(job.itemId, '720p', {});
+  const src = meta && meta.filePath;
+  if (!src || !fs.existsSync(src)) throw new Error('未找到已解密的本地片源');
+  const out = path.join(uploadDir, job.itemId + '.360.mp4');
+  let needTranscode = true;
+  try {
+    const st = fs.statSync(out);
+    if (st.size > 20000 && Date.now() - st.mtimeMs < 10 * 60000) needTranscode = false;
+  } catch (_) {}
+  if (needTranscode) {
+    log('[watch-h264] transcode start ' + job.itemId);
+    await runFfmpeg(src, out);
+    log('[watch-h264] transcode done ' + job.itemId + ' ' + fs.statSync(out).size + 'B');
+  }
+  const res = await uploadFile(job, out);
+  log('[watch-h264] uploaded ' + job.itemId + ' ' + (res && res.total) + 'B');
+  try { fs.rmSync(out, { force: true }); } catch (_) {}
+}
+
+async function pump() {
+  if (running) return;
+  running = true;
+  try {
+    while (queue.length) {
+      const job = queue.shift();
+      try {
+        await processJob(job);
+        doneMap.set(job.key, { at: Date.now(), ok: true });
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        log('[watch-h264] failed ' + job.itemId + ': ' + msg);
+        doneMap.set(job.key, { at: Date.now(), ok: false, error: msg });
+      } finally {
+        queuedKeys.delete(job.key);
+      }
+    }
+  } finally {
+    running = false;
+    if (queue.length) setImmediate(pump);
+  }
+}
+
+function enqueue(payload = {}) {
+  const roomId = Number(payload.room_id) || 0;
+  const token = String(payload.token || '');
+  const itemId = String(payload.item_id || '');
+  if (!roomId || !/^[a-f0-9]{16,64}$/i.test(token) || !/^\d{5,30}$/.test(itemId)) {
+    return { queued: false, error: '参数无效' };
+  }
+  const key = roomId + '|' + itemId;
+  if (queuedKeys.has(key)) return { queued: true, duplicate: true };
+  const now = Date.now();
+  const prev = doneMap.get(key);
+  if (prev && prev.ok && now - prev.at < 300000) return { queued: true, cached: true };
+  if (prev && !prev.ok && now - prev.at < 15000) return { queued: false, retryAfter: Math.ceil((15000 - (now - prev.at)) / 1000) };
+  queuedKeys.add(key);
+  queue.push({ key, roomId, token, itemId, addedAt: now });
+  setImmediate(pump);
+  return { queued: true, waiting: queue.length };
+}
+
+function stop() {
+  queue.length = 0;
+  queuedKeys.clear();
+  if (activeChild) {
+    try { activeChild.kill('SIGKILL'); } catch (_) {}
+    activeChild = null;
+  }
+}
+
+module.exports = { init, enqueue, stop, findFfmpeg };

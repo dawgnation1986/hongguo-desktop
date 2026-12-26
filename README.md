@@ -11,8 +11,13 @@
 > `vendor/hg` 中的 App 播放 SDK 来自 `sunnysky123/hongguo-web`（MIT；其中 `thl-sign` 为 GPL-3.0-only），来源与授权说明见 `vendor/hg/NOTICE.md`。
 > `vendor/drama` 中的播放取流与账号云同步模块来自 `jackotom/hongguo-drama`（GPL-3.0-only），来源与授权说明见 `vendor/drama/NOTICE.md`。
 
-## 功能（v1.12.2）
+## 功能（v1.12.3）
 
+- **v1.12.3 更新：网页端兼容片源 + 起播加速 + 同步提速 + Rain 代码签名**：
+  - **修复切集后网页端「网页播放暂时不可用」**：部分分集官网网页播放接口全清晰度返回 403，且 App SDK 片源为 HEVC，普通浏览器无法解码；现在房主进入播放器后客户端后台用内置 `ffmpeg.exe` 把当前集与后 2 集转为 360p H.264（veryfast / crf 30 / AAC 64k），分 1.2 MB 分片上传到服务端临时缓存；不支持 HEVC 的浏览器自动改用兼容片源，准备期间显示「正在准备兼容浏览器的画面，请稍候…」并自动重试，不再报错或黑屏。
+  - **网页端解析与起播加速**：服务端并行抓取 DASH init/index 并解析 sidx 直接返回全部区间（`fast:true`），跳过 4 次 range 往返；媒体分片批量并行解密、增加 15 分钟磁盘分片缓存与 600 秒元数据正负缓存；首屏按累计 2.3 秒分片与 MediaSource 初始化并行准备；网页默认清晰度改为 480p，支持 `?quality=720p|480p|360p`。
+  - **操作同步提速**：网页端轮询改为 110ms 串行循环，桌面端观众轮询 350ms、房主心跳 250ms，动作推送防抖压缩到 20–60ms；网页进度偏差阈值收紧到 0.65 秒并支持 ±8% 轻微变速追帧，大偏差才 seek。网页端只跟随房主操作独立播放，不传画面，静音与全屏只作用于本机。
+  - **发布者 Rain**：使用本地代码签名证书链（根证书 `Rain Code Signing Root CA`，代码签名证书 `CN=Rain, O=Rain`）对 `HongGuoDesktop.exe` 做 Authenticode 签名；压缩包附带 `Rain-CodeSigning-RootCA.cer`、`Rain-CodeSigning.cer` 与新版 `Install-Cert-And-Start.bat`，首次运行脚本信任证书后发布者显示 Rain。
 - **v1.12.2 更新：多人影院改为网页本地播放 + 红果主站 UI**：
   - **彻底移除网页端 WebRTC 推画面**：网页端不再接收房主客户端推送的画面和声音，改为在浏览器本地加载同一片源播放；房主端只通过服务端同步播放、暂停、进度、倍速、切换分集等操作；房主端同时停止处理旧版 WebRTC 信令，不再占用带宽编码推流。
   - **浏览器本地 DASH 播放器**：新增 `assets/watch-web-player.js` 与官方 WASM 解密 Worker（`assets/decrypt-worker.js`）：批量拉取 init/index 与媒体分片，在浏览器内解密 CENC 头部与媒体，解析 sidx 分片并挂载 video/audio 双 SourceBuffer 预取；新增服务端 `watch_media_batch` 按 track 合并连续字节段后用 `curl_multi` 并行拉取（最多 24 项/20MB），减少往返耗时；`watch_web_play_info` 新增 `keys`、`ranges` 与可选 `definition`（720p/480p/360p，默认 720p，网页可用 `quality=360p` 覆盖）。
@@ -174,31 +179,27 @@
 
 | 多人影院首页 | 放映厅大厅 |
 | --- | --- |
-| ![多人影院](docs/screenshots/v1.12.2/01-desktop-watch-home.png) | ![大厅](docs/screenshots/v1.12.2/02-desktop-lobby.png) |
+| ![多人影院](docs/screenshots/v1.12.3/01-desktop-watch-home.png) | ![大厅](docs/screenshots/v1.12.3/02-desktop-lobby.png) |
 
 | 网页端落地页（邀请链接/房间码） | 房主播放器与影院侧栏 |
 | --- | --- |
-| ![网页落地页](docs/screenshots/v1.12.2/03-web-landing.png) | ![房主播放器](docs/screenshots/v1.12.2/06-desktop-host-player.png) |
+| ![房主播放器与影院侧栏](docs/screenshots/v1.12.3/03-desktop-host-player.png) | ![网页第 1 集 DASH 快速起播](docs/screenshots/v1.12.3/04-web-ep1-fast.png) |
 
-| 网页端本地播放（只同步房主操作） | 房主切第 2 集后网页本地继续播放 |
-| --- | --- |
-| ![网页本地播放](docs/screenshots/v1.12.2/04-web-local-playing.png) | ![切集后](docs/screenshots/v1.12.2/05-web-after-switch.png) |
+| 房主切第 23 集，网页端自动改用 360p H.264 兼容片源播放 |
+| --- |
+| ![网页第 23 集兼容片源播放](docs/screenshots/v1.12.3/05-web-ep23-h264.png) |
 
-| 刷新后自动恢复片源（点击开启声音） | 房主离线保房提示 |
-| --- | --- |
-| ![刷新恢复](docs/screenshots/v1.12.2/07-web-after-refresh.png) | ![房主离线](docs/screenshots/v1.12.2/08-web-host-offline.png) |
-
-更多截图见 `docs/screenshots/`。v1.12.2 截图由真实桌面客户端 + 网页端实测截取；Linux 测试环境无法硬解 HEVC，桌面房主画面使用同剧集缓存转码的 H.264 视频注入，完整短剧画面以 Windows 客户端实际效果为准。
+更多截图见 `docs/screenshots/`。v1.12.3 网页截图由真实线上 `watch.php` / `watch_api.php` + Chromium 实测截取：第 1 集走 DASH 快速路径（854×480），第 23 集走房主端转码上传的 360p H.264 兼容片源（640×360，`readyState=4`、进度连续推进）。桌面端截图沿用 v1.12.2 界面（v1.12.3 未改桌面视觉）；Linux 测试环境无法硬解 HEVC，完整短剧画面以 Windows 客户端实际效果为准。
 
 ## 直接使用（Windows x64）
 
-1. 解压 `dist/HongGuoDesktop-1.12.2-win-x64.zip` 到任意目录（例如 `D:\Hongguo`）
-2. 双击 `HongGuoDesktop.exe`
+1. 解压 `dist/HongGuoDesktop-1.12.3-win-x64.zip` 到任意目录（例如 `D:\Hongguo`）
+2. 首次使用建议先运行 `Install-Cert-And-Start.bat`：把 `Rain-CodeSigning-RootCA.cer` 装入当前用户受信任根证书、把 `Rain-CodeSigning.cer` 装入受信任发布者，解除文件锁定后启动 `HongGuoDesktop.exe`；之后可直接双击 exe
 3. 首次启动会在 exe 同级的 `data/` 目录保存设置、Cookie、账号信息、记录、App SDK 设备标识与缓存；整个文件夹可直接拷贝到 D 盘等任意位置，不写系统盘
 4. 压缩包已内置 `resources/bin/ffmpeg.exe`，官网新版加密资源下载合成无需再装 ffmpeg
 5. 搜索、联想、登录和账号校验需要本机可访问 `https://hongguoduanju.com/`；App 分集与片源取址需要可访问对应上游接口
 
-说明：当前 exe 未做代码签名，Windows SmartScreen 可能提示「已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
+说明：v1.12.3 起 `HongGuoDesktop.exe` 已用本地自签名证书签名，发布者为 Rain。运行一次 `Install-Cert-And-Start.bat` 信任证书后，本机 exe 属性与数字签名页显示发布者 Rain，不再提示「发布者未知」。这是本地自签名证书而非公共 CA/EV 证书：换到从未信任该证书的新电脑，首次仍可能弹出「Windows 已保护你的电脑」，点击「仍要运行」或先运行压缩包内脚本即可；SmartScreen 云信誉对新程序需要时间积累。
 
 ## 搜索与登录说明
 
@@ -324,6 +325,15 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 
 ## 验证情况
 
+### v1.12.3（2026-12-27）
+
+- 网页端真实线上实测（Chromium，无 HEVC 解码能力）：
+  - 第 1 集走 DASH 快速路径：`web_play_info` 返回 `fast:true`、32 个视频分片 + 83 个音频分片，854×480 画面正常播放、时间前进。
+  - 第 23 集（`item_id=7722010496928320536`）：网页接口全清晰度 403，旧版报「片源加载失败」。房主端 `watch-h264` 模块实测完成 App SDK 取流/解密 → ffmpeg 360p H.264 转码（3,322,726 字节，约 7 秒）→ 1.2 MB 分片上传，服务端返回 ready；`web_play_info(require_h264)` 返回 `mode:legacy, codec:h264, 640x360`，Chromium 中 `readyState=4`、`videoWidth=640`、`videoHeight=360`、`paused=false`，点击开启声音后进度连续推进（不静音、非暂停）。
+  - 切到第 23 集后网页端自动加载兼容片源并起播，不再出现「网页播放暂时不可用」；桌面端 `npm run build` 通过。
+- 签名与打包：jsign 签名 `HongGuoDesktop.exe` 成功，提取签名显示 `subject=C=CN, O=Rain, CN=Rain`、`issuer=C=CN, O=Rain, CN=Rain Code Signing Root CA`，PE 安全目录存在；压缩包内含 exe、`resources/bin/ffmpeg.exe`、`Rain-CodeSigning.cer`、`Rain-CodeSigning-RootCA.cer`、`Install-Cert-And-Start.bat`。
+- 已知限制：兼容片源由房主本机实时转码，新分集首次准备约 7–15 秒（取决于 CPU 与到服务器的网络），期间网页端显示准备提示并自动重试；本地自签名证书需先运行脚本信任，新电脑首次仍可能触发 SmartScreen。
+
 ### v1.12.2（2026-12-27）
 
 - 真实 Electron 房主客户端 + Chromium 网页观众端到端实测（真实线上 `watch.php` / `watch_api.php` / `watch_media_batch`，网页 360p 参数）：
@@ -391,7 +401,7 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 ### v1.8.2（2026-12-23）
 
 - 修复详情页「点赞 / 已点赞」按钮被爱心图标撑到整行、文字被挤到右侧的问题，图标固定为 16×16，按钮恢复紧凑宽度（实测 107px）
-- 保留本地代码签名与 `Install-Cert-And-Start.bat` 一键证书信任脚本
+- 保留本地代码签名与 `Install-Cert-And-Start.bat` 一键证书信任脚本（v1.12.3 起改为 Rain 证书，旧 `HongGuo Desktop` 证书已移除）
 
 ### v1.8.1（2026-12-23）
 

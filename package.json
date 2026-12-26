@@ -1,9 +1,9 @@
 {
   "name": "hongguo-desktop",
-  "version": "1.12.2",
+  "version": "1.12.3",
   "description": "红果短剧桌面版 - 自绘 UI + 原生数据层 + App 播放 SDK",
   "main": "build/main/main.js",
-  "author": "local",
+  "author": "Rain",
   "license": "GPL-3.0-only",
   "private": true,
   "scripts": {
@@ -61,7 +61,8 @@
         "from": "src/updater/apply-helper.js",
         "to": "update-helper.js"
       }
-    ]
+    ],
+    "copyright": "Copyright 2026 Rain"
   },
   "dependencies": {
     "@material/web": "^2.5.0",

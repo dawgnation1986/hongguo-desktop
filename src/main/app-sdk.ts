@@ -430,6 +430,53 @@ async function resolvePlayableFileInner(id, q, allowBvc2) {
   }
 }
 
+/** 多人影院网页端片源：仅解析 App 取流元数据（URL + contentKey），不下载不解密，交给服务端后台准备。 */
+const PLAY_ASSET_CACHE = new Map();
+async function resolvePlayAsset(vid, quality) {
+  const id = String(vid || '');
+  if (!isAppVid(id)) throw new Error('无效的 App 分集编号');
+  const wantQ = String(quality || '720p');
+  const cacheKey = id + '|' + wantQ;
+  const hit = PLAY_ASSET_CACHE.get(cacheKey);
+  if (hit && Date.now() - hit.at < 150000 && hit.asset && hit.asset.url) return { ...hit.asset };
+  const { DramaSource } = requireSdk();
+  const qualities = wantQ === '720p' ? ['720p', '540p'] : [wantQ, '540p'];
+  let lastErr = null;
+  for (const q of qualities) {
+    try {
+      const info = await DramaSource.fetchAppPlayUrl(id, {
+        quality: q,
+        preferH264: true,
+        allowLowerQuality: true,
+        allowSdk: false,
+      });
+      if (!info || !info.url || !/^[a-f0-9]{32}$/i.test(String(info.contentKey || ''))) {
+        throw new Error('取流结果缺少密钥');
+      }
+      if (String(info.codec || '').toLowerCase() === 'bytevc2') throw new Error('当前分集仅提供 bytevc2 编码，网页端暂不支持');
+      const asset = {
+        item_id: id,
+        url: String(info.url),
+        content_key: String(info.contentKey).toLowerCase(),
+        codec: String(info.codec || ''),
+        width: Number(info.width) || 0,
+        height: Number(info.height) || 0,
+        quality: String(info.quality || q),
+        user_agent: String(info.userAgent || ''),
+      };
+      PLAY_ASSET_CACHE.set(cacheKey, { at: Date.now(), asset });
+      if (PLAY_ASSET_CACHE.size > 120) {
+        const firstKey = PLAY_ASSET_CACHE.keys().next().value;
+        PLAY_ASSET_CACHE.delete(firstKey);
+      }
+      return { ...asset };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('无法解析当前分集片源');
+}
+
 function buildPlaybackMeta(filePath, q, opts = {}) {
   const allowBvc2 = !!opts.allowBvc2;
   const probe = probeMp4(filePath);
@@ -541,6 +588,7 @@ module.exports = {
   getEpisodes,
   preparePlayback,
   preparePlaybackDirect,
+  resolvePlayAsset,
   prewarm,
   prewarmSeries,
   warmPlaybackDevice,

@@ -399,6 +399,7 @@
       hostPushBusy: false,
       hostPushPending: false,
       hostLastPush: 0,
+      hostAssets: { pushed: new Map<string, { at: number; ok: boolean }>(), inflight: new Set<string>(), h264: new Set<string>(), lastScan: 0 },
       guest: { lastSeq: 0, lastPlaying: null as any, lastIndex: -1, lastApplyAt: 0, pendingSeek: 0, applying: false },
       rtc: { peers: new Map(), captureStream: null as any, needsBroadcast: false, supported: !!(window as any).RTCPeerConnection, lastError: '', lastErrorAt: 0 },
       create: {
@@ -6540,17 +6541,22 @@
     if (W.pollTimer) { clearInterval(W.pollTimer); W.pollTimer = null; }
     if (W.hostTimer) { clearInterval(W.hostTimer); W.hostTimer = null; }
     if (W.hostPushTimer) { clearTimeout(W.hostPushTimer); W.hostPushTimer = null; }
+    try { W.hostAssets.pushed.clear(); W.hostAssets.inflight.clear(); W.hostAssets.h264.clear(); } catch (_) {}
     W.pollBusy = false;
   }
 
   function watchStartPolling() {
     const W = state.watch;
     watchStopTimers();
-    W.pollTimer = setInterval(() => { watchPollOnce(); }, 1000);
+    W.pollTimer = setInterval(() => { watchPollOnce(); }, 350);
     W.hostTimer = setInterval(() => {
-      if (state.watch.room && state.watch.role === 'host' && state.watch.inPlayer) watchPushHostState();
-    }, 1000);
+      if (state.watch.room && state.watch.role === 'host' && state.watch.inPlayer) {
+        watchPushHostState();
+        watchPumpHostAssets();
+      }
+    }, 250);
     watchPollOnce();
+    if (W.role === 'host' && W.inPlayer) setTimeout(() => { watchPumpHostAssets(); }, 80);
   }
 
   async function watchPollOnce() {
@@ -7169,14 +7175,72 @@
     return !!(state.watch && state.watch.room && state.watch.role === 'host' && state.watch.inPlayer && state.page === 'player' && state.player);
   }
 
-  function watchScheduleHostPush(delay = 160) {
+  function watchScheduleHostPush(delay = 50) {
     const W = state.watch;
     if (!W.room || W.role !== 'host' || !W.token) return;
+    // 动作触发时以最短延迟发出，不再让 90~160ms 的防抖拖慢网页端感知
+    const wait = Math.max(20, Math.min(Number(delay) || 50, 60));
     if (W.hostPushTimer) clearTimeout(W.hostPushTimer);
     W.hostPushTimer = setTimeout(() => {
       W.hostPushTimer = null;
       watchPushHostState();
-    }, delay);
+    }, wait);
+    if (W.inPlayer) watchPumpHostAssets();
+  }
+
+  /** 房主端把当前集与后两集的 App 取流信息（URL + 密钥）推给服务端，由服务端后台下载并纯 PHP 解密成网页可直接播放的 MP4。 */
+  function watchPumpHostAssets(force = false) {
+    const W = state.watch;
+    if (!window.hongguo?.watch?.appAsset || !W.room || W.role !== 'host' || !W.token || !W.inPlayer) return;
+    const p = state.player;
+    if (!p || state.page !== 'player' || !Array.isArray(p.episodes)) return;
+    const now = Date.now();
+    if (!force && now - (W.hostAssets.lastScan || 0) < 250) return;
+    W.hostAssets.lastScan = now;
+    const candidates: any[] = [];
+    for (let off = 0; off <= 2; off++) {
+      const idx = Number(p.index) + off;
+      const ep = p.episodes[idx];
+      if (ep && ep.item_id) candidates.push({ item_id: String(ep.item_id), index: idx });
+    }
+    for (const c of candidates) {
+      const id = c.item_id;
+      if (!/^\d{5,30}$/.test(id)) continue;
+      if (W.hostAssets.inflight.has(id)) continue;
+      const rec = W.hostAssets.pushed.get(id);
+      const ttl = rec && rec.ok ? 140000 : 12000;
+      if (rec && now - rec.at < ttl) continue;
+      if (W.hostAssets.inflight.size >= 1) break;
+      const roomId = W.roomId;
+      const token = W.token;
+      W.hostAssets.inflight.add(id);
+      W.hostAssets.pushed.set(id, { at: now, ok: false });
+      (async () => {
+        try {
+          const asset = await window.hongguo.watch.appAsset(id, '720p');
+          if (state.watch !== W || W.roomId !== roomId || W.token !== token) return;
+          const res: any = await watchInvoke('hostAsset', { room_id: roomId, token, asset });
+          const inner = res && res.data ? res.data : res;
+          W.hostAssets.pushed.set(id, { at: Date.now(), ok: !inner || inner.status !== 'failed' });
+          // HEVC 片源让房主本机后台转一份 360p H.264 上传，浏览器不支持 HEVC 时网页端自动改用兼容片源
+          const codec = String((asset && asset.codec) || '').toLowerCase();
+          if (codec !== 'h264' && !W.hostAssets.h264.has(id) && window.hongguo?.watch?.h264Prepare) {
+            W.hostAssets.h264.add(id);
+            try {
+              const q = await window.hongguo.watch.h264Prepare({ room_id: roomId, token, item_id: id });
+              if (q && q.queued === false && q.retryAfter) {
+                // 上一次失败后稍后再试
+                W.hostAssets.h264.delete(id);
+              }
+            } catch (_) { W.hostAssets.h264.delete(id); }
+          }
+        } catch (_) {
+          W.hostAssets.pushed.set(id, { at: Date.now(), ok: false });
+        } finally {
+          W.hostAssets.inflight.delete(id);
+        }
+      })();
+    }
   }
 
   async function watchPushHostState(forceOverride?: any) {
@@ -7241,7 +7305,7 @@
       W.hostPushBusy = false;
       if (W.hostPushPending) {
         W.hostPushPending = false;
-        watchScheduleHostPush(60);
+        watchScheduleHostPush(30);
       }
     }
   }
@@ -7289,8 +7353,8 @@
     const drift = target - cur;
     const playChanged = W.guest.lastPlaying !== hostPlaying;
     const seqChanged = Number(room.state_seq) !== Number(W.guest.lastSeq);
-    const threshold = force ? 0.35 : playChanged ? 1.0 : 1.8;
-    const seekNeeded = (force || playChanged || seqChanged || Math.abs(drift) > 1.8) && Math.abs(drift) > threshold;
+    const threshold = force ? 0.25 : playChanged ? 0.6 : 0.65;
+    const seekNeeded = (force || playChanged || seqChanged || Math.abs(drift) > threshold) && Math.abs(drift) > threshold;
     if (seekNeeded) {
       W.guest.applying = true;
       try {
@@ -7298,6 +7362,15 @@
         else els.video.currentTime = target;
       } catch (_) {}
       setTimeout(() => { W.guest.applying = false; }, 350);
+    }
+    // 小范围偏差用轻微变速追平，避免频繁跳进度造成画面卡顿
+    if (!seekNeeded && hostPlaying && !els.video.paused && Math.abs(drift) > 0.22) {
+      const nudge = drift > 0 ? 1.08 : 0.92;
+      if (Math.abs((Number(els.video.playbackRate) || 1) - rate * nudge) > 0.01) {
+        try { els.video.playbackRate = Math.max(0.25, Math.min(4, rate * nudge)); } catch (_) {}
+      }
+    } else if (!seekNeeded && Math.abs((Number(els.video.playbackRate) || 1) - rate) > 0.015) {
+      try { els.video.playbackRate = rate; } catch (_) {}
     }
     if (hostPlaying && els.video.paused) {
       try {

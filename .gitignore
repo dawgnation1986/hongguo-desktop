@@ -9,3 +9,8 @@ vendor/ffmpeg.exe
 build/
 
 e2e-tmp/
+
+# 代码签名私钥绝不入库
+*.p12
+*.key
+signing-private/

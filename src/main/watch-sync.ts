@@ -26,7 +26,8 @@ function requestWatch(action, body) {
       'Content-Type': 'application/json',
       'Content-Length': payload.length,
     };
-    const req = lib.request(u, { method: 'POST', headers, timeout: action === 'poll' ? 8000 : 12000 }, (res) => {
+    const reqTimeout = action === 'poll' ? 8000 : ((action === 'host_h264_chunk' || action === 'h264_chunk') ? 45000 : 12000);
+    const req = lib.request(u, { method: 'POST', headers, timeout: reqTimeout }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
@@ -109,6 +110,12 @@ function poll(payload) {
 function state(payload) {
   return requestWatch('state', payload || {});
 }
+function hostAsset(payload) {
+  return requestWatch('host_asset', payload || {});
+}
+function h264Chunk(payload) {
+  return requestWatch('host_h264_chunk', payload || {});
+}
 function chat(payload) {
   return requestWatch('chat', payload || {});
 }
@@ -131,4 +138,4 @@ function records(payload) {
   return requestWatch('records', payload || {});
 }
 
-module.exports = { init, create, info, join, poll, state, chat, signal, leave, kick, close, refreshInvite, records, getRecords, saveRecord, removeRecord };
+module.exports = { init, create, info, join, poll, state, hostAsset, h264Chunk, chat, signal, leave, kick, close, refreshInvite, records, getRecords, saveRecord, removeRecord };
