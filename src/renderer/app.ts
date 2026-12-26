@@ -399,7 +399,7 @@
       hostPushBusy: false,
       hostPushPending: false,
       hostLastPush: 0,
-      hostAssets: { pushed: new Map<string, { at: number; ok: boolean }>(), inflight: new Set<string>(), h264: new Set<string>(), lastScan: 0 },
+      hostAssets: { pushed: new Map<string, { at: number; ok: boolean }>(), inflight: new Set<string>(), h264: new Set<string>(), h264Current: new Map<string, number>(), codec: new Map<string, string>(), lastScan: 0 },
       guest: { lastSeq: 0, lastPlaying: null as any, lastIndex: -1, lastApplyAt: 0, pendingSeek: 0, applying: false },
       rtc: { peers: new Map(), captureStream: null as any, needsBroadcast: false, supported: !!(window as any).RTCPeerConnection, lastError: '', lastErrorAt: 0 },
       create: {
@@ -5322,6 +5322,12 @@
     const creatorRole = creator ? creator.role : '短剧';
     const intro = String(series.intro || '').trim();
     const episodeText = `第 ${p.index + 1} 集 / 共 ${p.episodes.length} 集${ep && ep.summary ? ' · ' + ep.summary.slice(0, 40) : ''}`;
+    const topName = $('#player-top-name');
+    if (topName) topName.textContent = series.name || '红果短剧';
+    const topEpisode = $('#player-top-episode');
+    if (topEpisode) topEpisode.textContent = `第 ${p.index + 1} 集`;
+    const topTitle = $('#player-top-title');
+    if (topTitle) topTitle.title = `${series.name || '红果短剧'} · 第 ${p.index + 1} 集`;
     const infoEl = $('#player-info');
     if (infoEl) {
       infoEl.innerHTML = `<button class="short-creator" type="button" data-action="player-creator" data-user-id="${esc(userId)}" title="打开创作者主页">
@@ -5582,6 +5588,107 @@
     switchEpisode(next, { startTime: 0, autoplay: true });
   }
 
+  let epSwitchAnimTimer: any = null;
+  let epEnterAnimTimer: any = null;
+  let epEnterCleanup: (() => void) | null = null;
+
+  function clearEpisodeEnterArm() {
+    if (epEnterCleanup) {
+      try { epEnterCleanup(); } catch (_) {}
+      epEnterCleanup = null;
+    }
+  }
+
+  /** 切集时让旧画面沿切换方向滑出；下一集向下滑（下滑切换），上一集向上滑。旧帧截不到时显示集数提示卡片兜底。 */
+  function playEpisodeSwitchAnimation(direction: 'next' | 'prev', targetIndex: number) {
+    const stage = els.playerStage;
+    const v = els.video;
+    const snap = $('#ep-switch-snapshot');
+    if (!stage) return;
+    if (epSwitchAnimTimer) { clearTimeout(epSwitchAnimTimer); epSwitchAnimTimer = null; }
+    stage.classList.remove('ep-switch-next', 'ep-switch-prev', 'ep-enter-next', 'ep-enter-prev');
+    if (epEnterAnimTimer) { clearTimeout(epEnterAnimTimer); epEnterAnimTimer = null; }
+    if (snap) {
+      snap.classList.remove('run-next', 'run-prev');
+      snap.style.backgroundImage = 'none';
+      snap.innerHTML = '';
+    }
+    // 切换前先截下当前视频帧：新集加载时旧画面完整保留并滑出，切集动作清晰可见
+    let captured = false;
+    if (snap && v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+      try {
+        const c = document.createElement('canvas');
+        const w = 480;
+        const h = Math.max(2, Math.round((w * v.videoHeight) / v.videoWidth));
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(v, 0, 0, w, h);
+          snap.style.backgroundImage = `url(${c.toDataURL('image/jpeg', 0.82)})`;
+          captured = true;
+        }
+      } catch (_) { captured = false; }
+    }
+    if (snap) {
+      if (!captured) {
+        const epNo = Math.max(1, targetIndex + 1);
+        snap.innerHTML = `<div class="ep-switch-fallback"><span class="ep-switch-fallback-tag">${direction === 'next' ? '下一集' : '上一集'}</span><b>第 ${epNo} 集</b></div>`;
+        snap.style.backgroundImage = 'linear-gradient(160deg, #1a1e2b 0%, #06070b 72%)';
+      }
+      void snap.offsetWidth;
+      snap.classList.add(direction === 'next' ? 'run-next' : 'run-prev');
+    }
+    stage.classList.add(direction === 'next' ? 'ep-switch-next' : 'ep-switch-prev');
+    epSwitchAnimTimer = setTimeout(() => {
+      epSwitchAnimTimer = null;
+      stage.classList.remove('ep-switch-next', 'ep-switch-prev');
+      if (snap) {
+        snap.classList.remove('run-next', 'run-prev');
+        snap.style.backgroundImage = 'none';
+        snap.innerHTML = '';
+      }
+    }, 560);
+  }
+
+  /** 新分集第一帧就绪后再做一次滑入，避免加载期间动画已经播完、画面随后硬切出现 */
+  function playEpisodeEnterAnimation(direction: 'next' | 'prev') {
+    const stage = els.playerStage;
+    if (!stage) return;
+    stage.classList.remove('ep-enter-next', 'ep-enter-prev');
+    void stage.offsetWidth;
+    stage.classList.add(direction === 'next' ? 'ep-enter-next' : 'ep-enter-prev');
+    if (epEnterAnimTimer) clearTimeout(epEnterAnimTimer);
+    epEnterAnimTimer = setTimeout(() => {
+      epEnterAnimTimer = null;
+      stage.classList.remove('ep-enter-next', 'ep-enter-prev');
+    }, 620);
+  }
+
+  function armEpisodeEnterAnimation(p: any, token: number, direction: 'next' | 'prev') {
+    clearEpisodeEnterArm();
+    const v = els.video;
+    if (!v) return;
+    let done = false;
+    let guard: any = null;
+    const cleanup = () => {
+      done = true;
+      if (guard) { clearTimeout(guard); guard = null; }
+      v.removeEventListener('loadeddata', fire);
+      v.removeEventListener('playing', fire);
+    };
+    const fire = () => {
+      if (done) return;
+      if (token !== p.loadToken || state.page !== 'player' || state.player !== p) { cleanup(); return; }
+      cleanup();
+      requestAnimationFrame(() => playEpisodeEnterAnimation(direction));
+    };
+    v.addEventListener('loadeddata', fire);
+    v.addEventListener('playing', fire);
+    guard = setTimeout(() => cleanup(), 9000);
+    epEnterCleanup = cleanup;
+  }
+
   function switchEpisode(index, { startTime = 0, autoplay = true, definition } = {}) {
     const p = state.player;
     if (!p) return;
@@ -5590,6 +5697,9 @@
       p.prewarmTimer = null;
     }
     if (index < 0 || index >= p.episodes.length) return;
+    const changed = index !== p.index;
+    const switchDir: 'next' | 'prev' = index > p.index ? 'next' : 'prev';
+    if (changed) playEpisodeSwitchAnimation(switchDir, index);
     saveHistoryProgress(true);
     p.index = index;
     if (!Number.isFinite(p.epRangeStart)) p.epRangeStart = 0;
@@ -5604,6 +5714,7 @@
     populatePlayerHeader();
     renderSidePanel();
     startCurrentLoad();
+    if (changed && p.episodes[index] && p.episodes[index].item_id) armEpisodeEnterAnimation(p, p.loadToken, switchDir);
     if (watchIsHostInPlayer()) watchScheduleHostPush(90);
   }
 
@@ -6541,7 +6652,7 @@
     if (W.pollTimer) { clearInterval(W.pollTimer); W.pollTimer = null; }
     if (W.hostTimer) { clearInterval(W.hostTimer); W.hostTimer = null; }
     if (W.hostPushTimer) { clearTimeout(W.hostPushTimer); W.hostPushTimer = null; }
-    try { W.hostAssets.pushed.clear(); W.hostAssets.inflight.clear(); W.hostAssets.h264.clear(); } catch (_) {}
+    try { W.hostAssets.pushed.clear(); W.hostAssets.inflight.clear(); W.hostAssets.h264.clear(); W.hostAssets.h264Current.clear(); W.hostAssets.codec.clear(); } catch (_) {}
     W.pollBusy = false;
   }
 
@@ -7197,6 +7308,26 @@
     const now = Date.now();
     if (!force && now - (W.hostAssets.lastScan || 0) < 250) return;
     W.hostAssets.lastScan = now;
+    const roomId = W.roomId;
+    const token = W.token;
+    const curId = String((p.episodes[Number(p.index)] || {}).item_id || '');
+    // 当前集优先：如果上一次转码任务被切集抢占，或上传失败，每 4 秒补发一次当前集转码请求
+    const curCodec = W.hostAssets.codec.get(curId) || '';
+    const curPushed = W.hostAssets.pushed.get(curId);
+    if (curId && curCodec && curCodec !== 'h264' && curPushed && curPushed.ok && window.hongguo?.watch?.h264Prepare
+      && now - (W.hostAssets.h264Current.get(curId) || 0) > 4000) {
+      W.hostAssets.h264Current.set(curId, now);
+      W.hostAssets.h264.add(curId);
+      window.hongguo.watch.h264Prepare({ room_id: roomId, token, item_id: curId, priority: true })
+        .then((q: any) => {
+          if (state.watch !== W) return;
+          if (q && q.queued === false && q.retryAfter) W.hostAssets.h264Current.set(curId, Date.now() - 2500);
+          else if (q && q.cached) W.hostAssets.h264Current.set(curId, Date.now() + 45000);
+        })
+        .catch(() => {
+          if (state.watch === W) W.hostAssets.h264Current.set(curId, Date.now() - 2500);
+        });
+    }
     const candidates: any[] = [];
     for (let off = 0; off <= 2; off++) {
       const idx = Number(p.index) + off;
@@ -7211,8 +7342,6 @@
       const ttl = rec && rec.ok ? 140000 : 12000;
       if (rec && now - rec.at < ttl) continue;
       if (W.hostAssets.inflight.size >= 1) break;
-      const roomId = W.roomId;
-      const token = W.token;
       W.hostAssets.inflight.add(id);
       W.hostAssets.pushed.set(id, { at: now, ok: false });
       (async () => {
@@ -7221,13 +7350,17 @@
           if (state.watch !== W || W.roomId !== roomId || W.token !== token) return;
           const res: any = await watchInvoke('hostAsset', { room_id: roomId, token, asset });
           const inner = res && res.data ? res.data : res;
-          W.hostAssets.pushed.set(id, { at: Date.now(), ok: !inner || inner.status !== 'failed' });
-          // HEVC 片源让房主本机后台转一份 360p H.264 上传，浏览器不支持 HEVC 时网页端自动改用兼容片源
+          const okPush = !inner || inner.status !== 'failed';
+          W.hostAssets.pushed.set(id, { at: Date.now(), ok: okPush });
           const codec = String((asset && asset.codec) || '').toLowerCase();
-          if (codec !== 'h264' && !W.hostAssets.h264.has(id) && window.hongguo?.watch?.h264Prepare) {
+          W.hostAssets.codec.set(id, codec);
+          // HEVC 片源让房主本机后台转一份 360p H.264 上传，浏览器不支持 HEVC 时网页端自动改用兼容片源
+          if (okPush && codec !== 'h264' && !W.hostAssets.h264.has(id) && window.hongguo?.watch?.h264Prepare) {
+            const isCur = id === String((p.episodes[Number(p.index)] || {}).item_id || '');
             W.hostAssets.h264.add(id);
+            if (isCur) W.hostAssets.h264Current.set(id, Date.now());
             try {
-              const q = await window.hongguo.watch.h264Prepare({ room_id: roomId, token, item_id: id });
+              const q = await window.hongguo.watch.h264Prepare({ room_id: roomId, token, item_id: id, priority: isCur });
               if (q && q.queued === false && q.retryAfter) {
                 // 上一次失败后稍后再试
                 W.hostAssets.h264.delete(id);
@@ -7236,6 +7369,7 @@
           }
         } catch (_) {
           W.hostAssets.pushed.set(id, { at: Date.now(), ok: false });
+          try { W.hostAssets.h264.delete(id); } catch (__) {}
         } finally {
           W.hostAssets.inflight.delete(id);
         }

@@ -20,6 +20,7 @@ const queuedKeys = new Set();
 const doneMap = new Map();
 let running = false;
 let activeChild = null;
+let activeJob = null;
 
 function init(opts = {}) {
   appSdk = opts.appSdk || null;
@@ -53,8 +54,9 @@ function findFfmpeg() {
   return name;
 }
 
-function runFfmpeg(src, out) {
+function runFfmpeg(src, out, job) {
   return new Promise((resolve, reject) => {
+    if (job && job.aborted) { reject(new Error('已切换到其他分集')); return; }
     const bin = findFfmpeg();
     const tmp = out.replace(/\.mp4$/i, '') + '.part.mp4';
     try { fs.rmSync(tmp, { force: true }); } catch (_) {}
@@ -73,6 +75,7 @@ function runFfmpeg(src, out) {
     try { child = spawn(bin, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }); }
     catch (e) { reject(new Error('无法启动转码组件：' + ((e && e.message) || e))); return; }
     activeChild = child;
+    if (job) job.child = child;
     let stderr = '';
     let settled = false;
     const timer = setTimeout(() => {
@@ -84,6 +87,7 @@ function runFfmpeg(src, out) {
       settled = true;
       clearTimeout(timer);
       if (activeChild === child) activeChild = null;
+      if (job && job.child === child) job.child = null;
       if (err) { try { fs.rmSync(tmp, { force: true }); } catch (_) {} reject(err); return; }
       try {
         fs.renameSync(tmp, out);
@@ -105,7 +109,7 @@ function runFfmpeg(src, out) {
   });
 }
 
-const CHUNK_SIZE = 1200 * 1024;
+const CHUNK_SIZE = 1600 * 1024;
 
 async function uploadFile(job, file) {
   const total = fs.statSync(file).size;
@@ -115,6 +119,7 @@ async function uploadFile(job, file) {
   try {
     fd = fs.openSync(file, 'r');
     while (offset < total) {
+      if (job.aborted) throw new Error('已切换到其他分集');
       const len = Math.min(CHUNK_SIZE, total - offset);
       const buf = Buffer.allocUnsafe(len);
       fs.readSync(fd, buf, 0, len, offset);
@@ -138,6 +143,7 @@ async function uploadFile(job, file) {
         }
         throw e;
       }
+      if (job.aborted) throw new Error('已切换到其他分集');
       const status = res && res.status;
       if (status === 'ready') return { total, chunks: restarts + 1 };
       const got = Number(res && res.offset);
@@ -151,7 +157,9 @@ async function uploadFile(job, file) {
 
 async function processJob(job) {
   if (!appSdk || !watchSync) throw new Error('视频转码模块未初始化');
+  if (job.aborted) throw new Error('已切换到其他分集');
   const meta = await appSdk.preparePlayback(job.itemId, '720p', {});
+  if (job.aborted) throw new Error('已切换到其他分集');
   const src = meta && meta.filePath;
   if (!src || !fs.existsSync(src)) throw new Error('未找到已解密的本地片源');
   const out = path.join(uploadDir, job.itemId + '.360.mp4');
@@ -162,9 +170,10 @@ async function processJob(job) {
   } catch (_) {}
   if (needTranscode) {
     log('[watch-h264] transcode start ' + job.itemId);
-    await runFfmpeg(src, out);
+    await runFfmpeg(src, out, job);
     log('[watch-h264] transcode done ' + job.itemId + ' ' + fs.statSync(out).size + 'B');
   }
+  if (job.aborted) throw new Error('已切换到其他分集');
   const res = await uploadFile(job, out);
   log('[watch-h264] uploaded ' + job.itemId + ' ' + (res && res.total) + 'B');
   try { fs.rmSync(out, { force: true }); } catch (_) {}
@@ -176,14 +185,23 @@ async function pump() {
   try {
     while (queue.length) {
       const job = queue.shift();
+      activeJob = job;
       try {
         await processJob(job);
         doneMap.set(job.key, { at: Date.now(), ok: true });
       } catch (e) {
         const msg = (e && e.message) || String(e);
-        log('[watch-h264] failed ' + job.itemId + ': ' + msg);
-        doneMap.set(job.key, { at: Date.now(), ok: false, error: msg });
+        if (job.aborted) {
+          // 被当前集抢占的分集不记失败冷却，稍后回到该集可立即重新排队
+          log('[watch-h264] aborted ' + job.itemId);
+          doneMap.delete(job.key);
+        } else {
+          log('[watch-h264] failed ' + job.itemId + ': ' + msg);
+          doneMap.set(job.key, { at: Date.now(), ok: false, error: msg });
+        }
       } finally {
+        activeJob = null;
+        job.child = null;
         queuedKeys.delete(job.key);
       }
     }
@@ -201,20 +219,50 @@ function enqueue(payload = {}) {
     return { queued: false, error: '参数无效' };
   }
   const key = roomId + '|' + itemId;
-  if (queuedKeys.has(key)) return { queued: true, duplicate: true };
+  const priority = !!(payload.priority || payload.current);
+  if (queuedKeys.has(key)) {
+    if (priority) {
+      // 当前集已在排队：提到队首并丢弃同房其他等待中的非当前分集
+      const idx = queue.findIndex((j) => j.key === key);
+      if (idx > 0) { const [j] = queue.splice(idx, 1); j.priority = true; j.token = token; queue.unshift(j); }
+      const rest = [];
+      for (const j of queue) {
+        if (j.key !== key && j.roomId === roomId) { queuedKeys.delete(j.key); } else rest.push(j);
+      }
+      queue.length = 0; queue.push(...rest);
+    }
+    return { queued: true, duplicate: true };
+  }
   const now = Date.now();
   const prev = doneMap.get(key);
   if (prev && prev.ok && now - prev.at < 300000) return { queued: true, cached: true };
   if (prev && !prev.ok && now - prev.at < 15000) return { queued: false, retryAfter: Math.ceil((15000 - (now - prev.at)) / 1000) };
+  if (priority) {
+    // 丢弃同房间过期的预取任务，避免从第 1 集跳到第 30 集时排在后面等前几集转码
+    for (let i = queue.length - 1; i >= 0; i--) {
+      const j = queue[i];
+      if (j.roomId === roomId && j.itemId !== itemId) {
+        queuedKeys.delete(j.key);
+        queue.splice(i, 1);
+      }
+    }
+    // 正在转码/上传旧分集时直接中止，马上开始当前集
+    if (activeJob && activeJob.roomId === roomId && activeJob.itemId !== itemId && !activeJob.aborted) {
+      activeJob.aborted = true;
+      if (activeJob.child) { try { activeJob.child.kill('SIGKILL'); } catch (_) {} }
+    }
+  }
   queuedKeys.add(key);
-  queue.push({ key, roomId, token, itemId, addedAt: now });
+  const job = { key, roomId, token, itemId, addedAt: now, priority, aborted: false, child: null };
+  if (priority) queue.unshift(job); else queue.push(job);
   setImmediate(pump);
-  return { queued: true, waiting: queue.length };
+  return { queued: true, waiting: queue.length, priority };
 }
 
 function stop() {
   queue.length = 0;
   queuedKeys.clear();
+  if (activeJob) activeJob.aborted = true;
   if (activeChild) {
     try { activeChild.kill('SIGKILL'); } catch (_) {}
     activeChild = null;

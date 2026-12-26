@@ -1,14 +1,14 @@
 {
-  "version": "1.12.3",
-  "tag": "v1.12.3",
-  "notes": "新增网页端兼容片源：房主本机后台把 HEVC 分集转成 360p H.264 并上传，浏览器不支持 HEVC 时也能正常播放，修复切到第 23 集等分集网页端「片源加载失败/网页播放暂时不可用」；网页端新增 DASH 快速起播路径、批量解密与预取，解析和首帧明显加快；操作同步轮询提速并加入进度微调追帧；主程序改为 Rain 本地代码签名，附证书与一键信任脚本。",
-  "published_at": "2026-12-26T18:24:00Z",
+  "version": "1.12.4",
+  "tag": "v1.12.4",
+  "notes": "修复多人影院大跨度切集网页端长时间卡在“正在加载第 N 集”：房主端切集立即抢占转码队列、中止同房间旧分集并每 4 秒补发当前集，服务端 require_h264 快路径直接检查成品，实测第 1 集直接切第 16/30 集网页端可自动恢复播放；多人影院首页、大厅与创建/加入页改为跟随主题预设（暖白精修/内容卡片/暗场）；播放器切集新增上下滑动动画（下一集下滑、上一集上滑，首帧就绪滑入）；播放器顶部返回按钮右侧显示“剧名 + 第几集”，随控制条一起自动隐藏与唤起。",
+  "published_at": "2026-12-26T19:13:00Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.3-win-x64.zip",
-      "size": 212626911,
-      "sha256": "967d6f7b8466d8f4437069fbbc53599a722220575dff67d0caaa0cd8a0ef5c28",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.3/HongGuoDesktop-1.12.3-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.4-win-x64.zip",
+      "size": 212630533,
+      "sha256": "101127cebe46ad05268551ba240ca249eb47fdeaf684bdb1bd092d65888c44fa",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.4/HongGuoDesktop-1.12.4-win-x64.zip"
     }
   }
 }
