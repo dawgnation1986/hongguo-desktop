@@ -259,6 +259,24 @@ function watch_room_members($pdo, $roomId) {
     return $items;
 }
 
+/**
+ * 房主离开后自动移交：按加入时间选第一位仍在线（25 秒内活跃）的普通成员接任房主。
+ * 没有在线成员时返回 null，房间保持开放等待房主恢复。
+ */
+function watch_transfer_host($pdo, $room) {
+    $roomId = intval($room['id']);
+    $st = $pdo->prepare("SELECT * FROM watch_members WHERE room_id=? AND role='guest' AND status='active' AND last_seen_at >= DATE_SUB(NOW(3), INTERVAL 25 SECOND) ORDER BY joined_at ASC, id ASC LIMIT 1");
+    $st->execute([$roomId]);
+    $next = $st->fetch();
+    if (!$next) return null;
+    $pdo->prepare("UPDATE watch_members SET role='guest' WHERE room_id=? AND role='host'")->execute([$roomId]);
+    $pdo->prepare("UPDATE watch_members SET role='host' WHERE id=?")->execute([intval($next['id'])]);
+    $pdo->prepare("UPDATE watch_rooms SET host_name=?, host_token=?, state_seq=state_seq+1, updated_at=NOW(3) WHERE id=?")
+        ->execute([(string)$next['name'], (string)$next['member_token'], $roomId]);
+    watch_system_msg($pdo, $roomId, $next['name'] . ' 接任新房主，原房主已离开');
+    return $next;
+}
+
 function watch_find_room($pdo, $in) {
     $invite = trim((string)($in['invite'] ?? ''));
     $code = preg_replace('/\D/', '', (string)($in['code'] ?? ''));
@@ -1684,7 +1702,13 @@ function watch_handle($action) {
                 $mid = intval($member['id']);
                 if ($member['role'] === 'host') {
                     $pdo->prepare("UPDATE watch_rooms SET playing=0, live_browser=0, state_seq=state_seq+1, state_updated_ms=?, updated_at=NOW(3) WHERE id=?")->execute([watch_now_ms(), $roomId]);
-                    ok_json(['left' => true]);
+                    $pdo->prepare("UPDATE watch_members SET status='left', last_seen_at=NOW(3) WHERE id=?")->execute([$mid]);
+                    $next = watch_transfer_host($pdo, $room);
+                    ok_json([
+                        'left' => true,
+                        'transferred_to' => $next ? (string)$next['name'] : '',
+                        'transferred_member_id' => $next ? intval($next['id']) : 0,
+                    ]);
                 }
                 $pdo->prepare("UPDATE watch_members SET status='left', last_seen_at=NOW(3) WHERE id=?")->execute([$mid]);
                 $pdo->prepare("DELETE FROM watch_signals WHERE from_member_id=? OR to_member_id=?")->execute([$mid, $mid]);

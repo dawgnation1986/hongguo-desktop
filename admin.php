@@ -326,7 +326,7 @@ async function pageReleases(box) {
     <div class="field"><label>安装包大小（字节）</label><input class="inp" id="rl-size" type="number" placeholder="185919703"/></div>
     <div class="field full"><label>安装包地址 *</label><input class="inp" id="rl-url" placeholder="https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.11.0/HongGuoDesktop-1.11.0-win-x64.zip"/></div>
     <div class="field full"><label>SHA256</label><input class="inp" id="rl-sha" placeholder="64 位十六进制校验值"/></div>
-    <div class="field full"><label>应用增量包地址（可选，几 MB，只含 app.asar，客户端优先走它）</label><input class="inp" id="rl-app-url" placeholder="https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.5/HongGuoDesktop-1.12.5-win-x64-app.zip"/></div>
+    <div class="field full"><label>应用增量包地址（可选，几 MB，只含 app.asar，客户端优先走它）</label><input class="inp" id="rl-app-url" placeholder="https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.6/HongGuoDesktop-1.12.6-win-x64-app.zip"/></div>
     <div class="field"><label>应用包 SHA256</label><input class="inp" id="rl-app-sha" placeholder="64 位十六进制校验值"/></div>
     <div class="field"><label>应用包大小（字节）</label><input class="inp" id="rl-app-size" type="number" placeholder="2600000"/></div>
     <div class="field"><label>应用包适配 Electron 版本（可选，升级运行时时清空）</label><input class="inp" id="rl-app-base" placeholder="45.8.2"/></div>
