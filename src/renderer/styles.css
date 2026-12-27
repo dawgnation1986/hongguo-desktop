@@ -12812,3 +12812,21 @@ body.player-mini .danmaku-layer { display: none; }
 .mobile-url-box code { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-2); word-break: break-all; text-align: left; line-height: 1.5; }
 .mobile-url-box .btn { flex: 0 0 auto; }
 .mobile-qr-tip { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--text-3); }
+
+/* ---------------- v1.12.7：大厅内嵌邀请二维码 / 小窗缩放 ---------------- */
+.wl2-share-row { display: flex; align-items: flex-start; gap: 14px; }
+.wl2-share-row .wl2-link-block { flex: 1; min-width: 0; }
+.wl2-share-row .wl2-link-actions { margin-top: 8px; }
+.wl2-invite-qr { flex: 0 0 138px; width: 138px; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 9px 9px 7px; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); }
+.wl2-invite-qr svg { display: block; width: 100%; height: auto; border-radius: 4px; }
+.wl2-invite-qr > span { font-size: 11px; line-height: 1.3; color: #3b3d45; white-space: nowrap; }
+.wl2-invite-qr .wl2-qr-fail { color: #9a4a3c; white-space: normal; text-align: center; font-size: 11px; }
+@media (max-width: 860px) {
+  .wl2-share-row { flex-wrap: wrap; }
+  .wl2-invite-qr { flex: 0 0 auto; }
+}
+.mini-grip { display: none; }
+body.player-mini .mini-grip { display: block; position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; z-index: 30; cursor: nwse-resize; touch-action: none; opacity: 0.75; background: linear-gradient(135deg, transparent 0 48%, rgba(255, 255, 255, 0.6) 48% 54%, transparent 54% 64%, rgba(255, 255, 255, 0.6) 64% 70%, transparent 70% 80%, rgba(255, 255, 255, 0.6) 80% 86%, transparent 86%); }
+body.player-mini .mini-grip:hover,
+body.player-mini .mini-grip.dragging { opacity: 1; }
+body.player-mini .player-controls { padding-right: 20px; }

@@ -4940,6 +4940,7 @@
       if (btn) btn.classList.toggle('active', want);
       const rail = $('#player-rail [data-action="player-mini"]');
       if (rail) rail.classList.toggle('active', want);
+      if (want) showToast('已切入置顶小窗，拖动右下角可调整大小', 'info');
       wakePlayerControls(true);
     } catch (err) {
       showToast((err && err.message) || '小窗切换失败', 'error');
@@ -5320,6 +5321,36 @@
     $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
     const miniBtn = $('#btn-mini');
     if (miniBtn) miniBtn.addEventListener('click', () => toggleMiniWindow());
+    const miniGrip = $('#mini-grip');
+    if (miniGrip) {
+      let gripDrag: any = null;
+      miniGrip.addEventListener('pointerdown', (e) => {
+        if (!state.miniWindow) return;
+        e.preventDefault();
+        e.stopPropagation();
+        gripDrag = { x: e.clientX, y: e.clientY, w: window.outerWidth || 420, h: window.outerHeight || 316, id: e.pointerId };
+        try { miniGrip.setPointerCapture(e.pointerId); } catch (_) {}
+        miniGrip.classList.add('dragging');
+        wakePlayerControls(true);
+      });
+      miniGrip.addEventListener('pointermove', (e) => {
+        if (!gripDrag) return;
+        e.preventDefault();
+        const w = Math.max(320, Math.min(1280, Math.round(gripDrag.w + (e.clientX - gripDrag.x))));
+        const h = Math.max(200, Math.min(900, Math.round(gripDrag.h + (e.clientY - gripDrag.y))));
+        try { window.hongguo.win.resizeMini(w, h).catch(() => {}); } catch (_) {}
+      });
+      const endGripDrag = (e) => {
+        if (!gripDrag) return;
+        const id = gripDrag.id;
+        gripDrag = null;
+        miniGrip.classList.remove('dragging');
+        try { miniGrip.releasePointerCapture(id); } catch (_) {}
+        if (e) { try { e.preventDefault(); } catch (_) {} }
+      };
+      miniGrip.addEventListener('pointerup', endGripDrag);
+      miniGrip.addEventListener('pointercancel', endGripDrag);
+    }
     const mobileBtn = $('#btn-mobile');
     if (mobileBtn) mobileBtn.addEventListener('click', () => openMobileModal());
     try {
@@ -6925,22 +6956,28 @@
     }, 300);
   }
 
+  function watchInviteQrSvg(url) {
+    const link = String(url || '').trim();
+    if (!link) return '';
+    try {
+      const qrFactory = (window as any).qrcode;
+      if (typeof qrFactory !== 'function') return '';
+      const qr = qrFactory(0, 'M');
+      qr.addData(link);
+      qr.make();
+      return qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true, alt: '邀请二维码' });
+    } catch (_) {
+      return '';
+    }
+  }
+
   function openWatchInviteQr() {
     const W = state.watch;
     if (!W.room || !W.inviteUrl) {
       showToast('邀请链接还没准备好，请稍后再试', 'info');
       return;
     }
-    let qrSvg = '';
-    try {
-      const qrFactory = (window as any).qrcode;
-      if (typeof qrFactory === 'function') {
-        const qr = qrFactory(0, 'M');
-        qr.addData(W.inviteUrl);
-        qr.make();
-        qrSvg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true, alt: '邀请二维码' });
-      }
-    } catch (_) { qrSvg = ''; }
+    const qrSvg = watchInviteQrSvg(W.inviteUrl);
     const root = $('#modal-root');
     if (!root) return;
     state.modalConfirm = null;
@@ -7012,22 +7049,25 @@
               <div class="wl2-code-wrap"><span class="wl2-val">${maxMembers} 人</span></div>
             </div>
           </div>
-          <div class="wl2-link-block">
-            <label class="wl2-k" for="watch-invite-url">邀请链接</label>
-            <div class="wl2-link-field">
-              <input id="watch-invite-url" class="wc-input" readonly value="${esc(W.inviteUrl)}" aria-label="邀请链接" />
-              <button class="btn primary wl2-copy-link" type="button" data-action="watch-copy-invite"><span class="ms" aria-hidden="true">link</span><span>复制链接</span></button>
+          <div class="wl2-share-row">
+            <div class="wl2-link-block">
+              <label class="wl2-k" for="watch-invite-url">邀请链接</label>
+              <div class="wl2-link-field">
+                <input id="watch-invite-url" class="wc-input" readonly value="${esc(W.inviteUrl)}" aria-label="邀请链接" />
+                <button class="btn primary wl2-copy-link" type="button" data-action="watch-copy-invite"><span class="ms" aria-hidden="true">link</span><span>复制链接</span></button>
+              </div>
+              <div class="wl2-link-actions">
+                <button class="wl2-textbtn" type="button" data-action="watch-invite-qr">放大二维码</button>
+                <span class="wl2-sep-dot">·</span>
+                <button class="wl2-textbtn" type="button" data-action="watch-copy-invite-text">复制邀请文案</button>
+                <span class="wl2-sep-dot">·</span>
+                <button class="wl2-textbtn" type="button" data-action="watch-open-invite">在浏览器打开</button>
+                <span class="wl2-sep-dot">·</span>
+                <button class="wl2-textbtn" type="button" data-action="watch-refresh-invite" title="生成新链接，旧链接立即失效">刷新链接</button>
+                <span class="wl2-inline-note">刷新后旧链接失效</span>
+              </div>
             </div>
-          </div>
-          <div class="wl2-link-actions">
-            <button class="wl2-textbtn" type="button" data-action="watch-invite-qr">邀请二维码</button>
-            <span class="wl2-sep-dot">·</span>
-            <button class="wl2-textbtn" type="button" data-action="watch-copy-invite-text">复制邀请文案</button>
-            <span class="wl2-sep-dot">·</span>
-            <button class="wl2-textbtn" type="button" data-action="watch-open-invite">在浏览器打开</button>
-            <span class="wl2-sep-dot">·</span>
-            <button class="wl2-textbtn" type="button" data-action="watch-refresh-invite" title="生成新链接，旧链接立即失效">刷新链接</button>
-            <span class="wl2-inline-note">刷新后旧链接失效</span>
+            <div class="wl2-invite-qr" id="watch-lobby-qr" aria-label="邀请二维码">${watchInviteQrSvg(W.inviteUrl) || '<span class="wl2-qr-fail">二维码生成失败</span>'}<span>手机扫码加入</span></div>
           </div>
           ${
             roster.length

@@ -212,6 +212,8 @@ contextBridge.exposeInMainWorld('hongguo', {
     close: () => ipcRenderer.send('window:close'),
     isMaximized: () => call('window:isMaximized'),
     setMini: (on) => call('win:setMini', !!on),
+    resizeMini: (width, height) => call('win:resizeMini', { width, height }),
+    miniSize: () => call('win:miniSize'),
     onMaximizedChange: (cb) => subscribe('window:maximized', cb),
   },
 });

@@ -559,8 +559,31 @@ async function accountSnapshot(options = {}) {
 }
 
 let miniState = null;
+let miniWindowSize = { width: 420, height: 316 };
+const MINI_MIN_W = 320;
+const MINI_MIN_H = 200;
+const MINI_MAX_W = 1280;
+const MINI_MAX_H = 900;
 const MAIN_MIN_W = 1120;
 const MAIN_MIN_H = 720;
+
+function clampMiniSize(width, height) {
+  return {
+    width: Math.max(MINI_MIN_W, Math.min(MINI_MAX_W, Math.round(Number(width) || miniWindowSize.width))),
+    height: Math.max(MINI_MIN_H, Math.min(MINI_MAX_H, Math.round(Number(height) || miniWindowSize.height))),
+  };
+}
+
+/** 小窗拖拽调整大小：只改宽高，保持左上角位置不动 */
+function resizeMiniWindow(width, height) {
+  const w = mainWindow;
+  if (!w || w.isDestroyed() || !miniState) return false;
+  const size = clampMiniSize(width, height);
+  const b = w.getBounds();
+  w.setBounds({ x: b.x, y: b.y, width: size.width, height: size.height });
+  miniWindowSize = { width: size.width, height: size.height };
+  return true;
+}
 
 /** 置顶小窗：记住主窗口原始位置大小与置顶状态，缩成右上角悬浮小窗；再次调用恢复原样 */
 function setMiniWindow(on) {
@@ -573,11 +596,11 @@ function setMiniWindow(on) {
     if (w.isMaximized()) {
       try { w.unmaximize(); } catch (_) {}
     }
-    try { w.setMinimumSize(360, 240); } catch (_) {}
+    try { w.setMinimumSize(MINI_MIN_W, MINI_MIN_H); } catch (_) {}
     try { w.setResizable(true); } catch (_) {}
     try { w.setAlwaysOnTop(true, 'floating'); } catch (_) { try { w.setAlwaysOnTop(true); } catch (_) {} }
-    const W = 420;
-    const H = 316;
+    const W = miniWindowSize.width;
+    const H = miniWindowSize.height;
     let x = b.x + Math.max(0, b.width - W - 24);
     let y = b.y + 24;
     try {
@@ -591,6 +614,13 @@ function setMiniWindow(on) {
   if (!miniState) return false;
   const s = miniState;
   miniState = null;
+  try {
+    const cur = w.getBounds();
+    if (cur && cur.width >= MINI_MIN_W && cur.height >= MINI_MIN_H) {
+      const size = clampMiniSize(cur.width, cur.height);
+      miniWindowSize = { width: size.width, height: size.height };
+    }
+  } catch (_) {}
   try { w.setAlwaysOnTop(false); } catch (_) {}
   try { w.setMinimumSize(MAIN_MIN_W, MAIN_MIN_H); } catch (_) {}
   try { w.setResizable(s.resizable !== false); } catch (_) {}
@@ -763,6 +793,8 @@ function registerIpc() {
   });
   handle('window:isMaximized', () => (mainWindow ? mainWindow.isMaximized() : false));
   handle('win:setMini', (on) => setMiniWindow(!!on));
+  handle('win:resizeMini', (args) => resizeMiniWindow(args && args.width, args && args.height));
+  handle('win:miniSize', () => ({ ...miniWindowSize, active: !!miniState }));
   handle('media:setKeys', (on) => setMediaKeys(!!on));
 
   handle('app:quit', () => {

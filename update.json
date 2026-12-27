@@ -1,21 +1,21 @@
 {
-  "version": "1.12.6",
-  "tag": "v1.12.6",
-  "notes": "一次功能更新：追更提醒（片单更新进通知铃铛）；搜索框展示最近搜索与题材快捷入口；本机片单支持分组、备注、筛选与排序；设置里可导出/导入 JSON 数据备份；播放器支持跳过片头片尾、按剧记忆倍速音量、置顶小窗与媒体键；下载中心支持批量下载、限速与存储占用清理；多人影院新增邀请二维码、房主离开自动移交与聊天本地留存；播放页可生成二维码用手机在局域网遥控播放与直接看已下载 MP4。",
-  "published_at": "2026-12-27T07:46:54Z",
+  "version": "1.12.7",
+  "tag": "v1.12.7",
+  "notes": "多人影院大厅的邀请卡片直接显示邀请二维码；置顶小窗右下角可拖拽调整大小（320×200 至 1280×900），并记住调整后的尺寸。其余功能与 v1.12.6 一致（追更提醒、搜索历史、片单分组备注与备份、播放器增强、下载中心 2.0、手机扫码看 / 遥控等）。",
+  "published_at": "2026-12-27T08:25:03Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.6-win-x64.zip",
-      "size": 212417661,
-      "sha256": "eddf9baaeda1e01b13a00769b3b1e2c15085c679fed4bdfa37d4a9f504d6b2c5",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.6/HongGuoDesktop-1.12.6-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.7-win-x64.zip",
+      "size": 212419013,
+      "sha256": "94ae9b8eac52a850bf24d26a47a7f403ebbec088429d4f7bc513f8512863891a",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.7/HongGuoDesktop-1.12.7-win-x64.zip"
     },
     "win-x64-app": {
-      "name": "HongGuoDesktop-1.12.6-win-x64-app.zip",
-      "size": 24908626,
-      "sha256": "a408e5179cf11f32b556c00eecb8eb955345ff3ed8365b05761bf744f904344d",
+      "name": "HongGuoDesktop-1.12.7-win-x64-app.zip",
+      "size": 24910001,
+      "sha256": "c36032b8d3e16cf2c2812ea57e62feda1c146816e44b7179e588f356d46c85df",
       "base": "45.8.2",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.6/HongGuoDesktop-1.12.6-win-x64-app.zip"
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.7/HongGuoDesktop-1.12.7-win-x64-app.zip"
     }
   }
 }
