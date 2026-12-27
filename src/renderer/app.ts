@@ -4594,6 +4594,7 @@
         fetching: '解析地址',
         downloading: '下载并解密',
         muxing: '合成 MP4',
+        paused: '已暂停',
         done: '已完成',
         error: '失败',
       }[t.status] || t.status
@@ -4602,11 +4603,14 @@
 
   function renderDownloads() {
     const list = state.downloads;
-    const active = list.filter((t) => ['queued', 'fetching', 'downloading', 'muxing'].includes(t.status));
-    const finished = list.filter((t) => !['queued', 'fetching', 'downloading', 'muxing'].includes(t.status));
+    const activeStatuses = ['queued', 'fetching', 'downloading', 'muxing'];
+    const active = list.filter((t) => activeStatuses.includes(t.status));
+    const pausedList = list.filter((t) => t.status === 'paused');
+    const finished = list.filter((t) => !activeStatuses.includes(t.status) && t.status !== 'paused');
     const cards = [];
-    for (const t of [...active, ...finished]) {
+    for (const t of [...active, ...pausedList, ...finished]) {
       const isActive = active.includes(t);
+      const isPaused = t.status === 'paused';
       const pct = Math.max(0, Math.min(100, Number(t.progress) || 0));
       const fileName = t.filePath ? t.filePath.split(/[\\/]/).pop() : '';
       cards.push(`<div class="dl-card">
@@ -4614,7 +4618,7 @@
         <div class="dl-main">
           <div class="dl-top"><span class="dl-title">${esc(t.seriesName)}</span><span class="dl-chip ${t.status}">${downloadStatusLabel(t)}</span></div>
           <div class="dl-sub">第 ${t.episodeNo} 集 · ${esc(t.definition)}${t.status === 'done' ? ' · ' + fmtSize(t.size) : ''}${fileName ? ' · ' + esc(fileName) : ''}</div>
-          ${isActive ? `<div class="dl-bar"><div class="dl-bar-in" style="width:${pct}%"></div></div><div class="dl-msg">${esc(t.message || '处理中…')}</div>` : ''}
+          ${isActive || isPaused ? `<div class="dl-bar"><div class="dl-bar-in" style="width:${pct}%"></div></div><div class="dl-msg">${isPaused ? '已暂停，进度与断点已保留，点「继续」从断点续传' : esc(t.message || '处理中…')}</div>` : ''}
           ${t.status === 'error' ? `<div class="dl-msg err">${ICON('alert')}<span>${esc(t.error || '下载失败')}</span></div>` : ''}
         </div>
         <div class="dl-actions">
@@ -4625,9 +4629,10 @@
               : ''
           }
           ${t.status === 'error' ? `<button class="btn small primary" data-action="dl-retry" data-id="${t.id}">${ICON('refresh')}<span>重试</span></button>` : ''}
+          ${isPaused ? `<button class="btn small primary" data-action="dl-resume" data-id="${t.id}">${ICON('play')}<span>继续</span></button>` : ''}
           ${
             isActive
-              ? `<span class="dl-working"><span class="spinner small"></span>${pct}%</span>`
+              ? `<span class="dl-working"><span class="spinner small"></span>${pct}%</span><button class="btn small ghost" data-action="dl-pause" data-id="${t.id}">${ICON('pause')}<span>暂停</span></button>`
               : `<button class="btn small ghost" data-action="dl-remove" data-id="${t.id}">${ICON('trash')}<span>移除</span></button>`
           }
         </div>
@@ -4671,6 +4676,134 @@
     els.view.classList.add('hidden');
     if (els.shortsView) els.shortsView.classList.add('hidden');
     els.playerView.classList.remove('hidden');
+  }
+
+  /* ---------------- 睡眠定时 ---------------- */
+
+  let sleepTimerAt = 0;
+  let sleepTimerHandle: any = null;
+  let sleepTickHandle: any = null;
+  let sleepAfterEpisodeKey = '';
+
+  function sleepRemainingMs() {
+    return sleepTimerAt > Date.now() ? sleepTimerAt - Date.now() : 0;
+  }
+
+  function sleepAfterKeyNow() {
+    const p = state.player;
+    return p && p.series ? `${p.series.series_id}:${p.index}` : '';
+  }
+
+  function sleepStatusText() {
+    if (sleepTimerAt > Date.now()) {
+      const mins = Math.max(1, Math.ceil((sleepTimerAt - Date.now()) / 60000));
+      return `${mins} 分钟后暂停播放`;
+    }
+    if (sleepAfterEpisodeKey && sleepAfterEpisodeKey === sleepAfterKeyNow()) return '当前集播完后停止连播';
+    return '';
+  }
+
+  function syncSleepTimerUI() {
+    const label = sleepStatusText();
+    const active = !!label;
+    const main = $('#btn-sleep');
+    if (main) {
+      main.classList.toggle('active', active);
+      main.setAttribute('title', active ? `睡眠定时：${label}（点击修改）` : '睡眠定时');
+    }
+    const rail = $('#player-rail [data-action="player-sleep"]');
+    if (rail) {
+      rail.classList.toggle('active', active);
+      rail.setAttribute('title', active ? `睡眠定时：${label}` : '睡眠定时');
+    }
+  }
+
+  function clearSleepTimer(silent = true) {
+    if (sleepTimerHandle) { clearTimeout(sleepTimerHandle); sleepTimerHandle = null; }
+    if (sleepTickHandle) { clearInterval(sleepTickHandle); sleepTickHandle = null; }
+    sleepTimerAt = 0;
+    sleepAfterEpisodeKey = '';
+    syncSleepTimerUI();
+    if (!silent) showToast('已关闭睡眠定时', 'info');
+  }
+
+  function fireSleepTimer() {
+    if (sleepTimerHandle) { clearTimeout(sleepTimerHandle); sleepTimerHandle = null; }
+    if (sleepTickHandle) { clearInterval(sleepTickHandle); sleepTickHandle = null; }
+    sleepTimerAt = 0;
+    syncSleepTimerUI();
+    const v = els.video;
+    if (state.page !== 'player' || !state.player || !v) return;
+    if (watchIsGuestControlled()) {
+      showToast('睡眠定时到点，但当前跟随房主播放，未暂停', 'info');
+      return;
+    }
+    if (state.msePlayer && !v.paused) state.msePlayer.toggle();
+    try { v.pause(); } catch (_) {}
+    wakePlayerControls(true);
+    showToast('睡眠定时已到，已暂停播放', 'info');
+  }
+
+  function setSleepMinutes(minutes) {
+    if (watchIsGuestControlled()) {
+      showToast('放映厅跟随房主播放时，暂不能使用睡眠定时', 'info');
+      return;
+    }
+    const m = Math.max(1, Math.min(360, Math.round(Number(minutes) || 0)));
+    clearSleepTimer(true);
+    sleepTimerAt = Date.now() + m * 60000;
+    sleepAfterEpisodeKey = '';
+    sleepTimerHandle = setTimeout(fireSleepTimer, m * 60000);
+    sleepTickHandle = setInterval(syncSleepTimerUI, 15000);
+    syncSleepTimerUI();
+    closeModal();
+    showToast(`已设置 ${m} 分钟后暂停播放`, 'success');
+  }
+
+  function setSleepAfterEpisode() {
+    if (watchIsGuestControlled()) {
+      showToast('放映厅跟随房主播放时，暂不能设置定时停止', 'info');
+      return;
+    }
+    const p = state.player;
+    if (!p || !p.series) return;
+    clearSleepTimer(true);
+    sleepAfterEpisodeKey = sleepAfterKeyNow();
+    syncSleepTimerUI();
+    closeModal();
+    showToast('已设置当前集播完后停止连播', 'success');
+  }
+
+  function openSleepDialog() {
+    if (!state.player) return;
+    if (watchIsGuestControlled()) {
+      showToast('放映厅跟随房主播放时，暂不能使用睡眠定时', 'info');
+      return;
+    }
+    const cur = sleepStatusText();
+    const opts = [15, 30, 45, 60, 90];
+    const root = $('#modal-root');
+    if (!root) return;
+    state.modalConfirm = null;
+    state.modalText = null;
+    state.modalFavSid = '';
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small sleep-modal" role="dialog" aria-modal="true" aria-label="睡眠定时">
+        <div class="modal-head"><h2>睡眠定时</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body">
+          <p class="confirm-text">${cur ? `当前定时：<b>${esc(cur)}</b>` : '到点后自动暂停播放；退出播放器会同时取消定时，下载任务不受影响。'}</p>
+          <div class="sleep-grid">
+            ${opts.map((m) => `<button class="btn ghost sleep-opt" type="button" data-action="sleep-minutes" data-minutes="${m}"><b>${m}</b><span>分钟后暂停</span></button>`).join('')}
+          </div>
+          <button class="btn ghost sleep-episode" type="button" data-action="sleep-episode">${ICON('film')}<span>当前集播完后停止连播</span></button>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" type="button" data-action="sleep-cancel" ${cur ? '' : 'disabled'}>关闭定时</button>
+          <button class="btn primary" type="button" data-action="modal-close">完成</button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
   }
 
   /* ---------------- 手机扫码看 / 遥控 ---------------- */
@@ -5353,6 +5486,8 @@
     }
     const mobileBtn = $('#btn-mobile');
     if (mobileBtn) mobileBtn.addEventListener('click', () => openMobileModal());
+    const sleepBtn = $('#btn-sleep');
+    if (sleepBtn) sleepBtn.addEventListener('click', () => openSleepDialog());
     try {
       if (window.hongguo.mobile && window.hongguo.mobile.onCommand) {
         window.hongguo.mobile.onCommand((cmd) => handleMobileCommand(cmd));
@@ -5408,6 +5543,8 @@
         } else if (action === 'player-playpause') {
           if (watchIsGuestControlled()) watchGuestDeny();
           else if (state.msePlayer && p.meta) state.msePlayer.toggle();
+        } else if (action === 'player-sleep') {
+          openSleepDialog();
         } else if (action === 'player-mobile') {
           await openMobileModal();
         } else if (action === 'player-mini') {
@@ -6042,6 +6179,13 @@
     updatePlayIcon();
     const p = state.player;
     if (!p) return;
+    if (sleepAfterEpisodeKey && sleepAfterEpisodeKey === sleepAfterKeyNow()) {
+      sleepAfterEpisodeKey = '';
+      syncSleepTimerUI();
+      showToast('睡眠定时：本集已播完，已停止连播', 'info');
+      setLoadingOverlay(false, '', false);
+      return;
+    }
     if (state.settings.autoNext && p.index + 1 < p.episodes.length) {
       const freeCount = freeCountFor(p.series, p.episodes);
       if (p.index + 2 <= freeCount) {
@@ -6186,7 +6330,13 @@
     if (index < 0 || index >= p.episodes.length) return;
     const changed = index !== p.index;
     const switchDir: 'next' | 'prev' = index > p.index ? 'next' : 'prev';
-    if (changed) playEpisodeSwitchAnimation(switchDir, index);
+    if (changed) {
+      playEpisodeSwitchAnimation(switchDir, index);
+      if (sleepAfterEpisodeKey) {
+        sleepAfterEpisodeKey = '';
+        syncSleepTimerUI();
+      }
+    }
     saveHistoryProgress(true);
     p.index = index;
     if (!Number.isFinite(p.epRangeStart)) p.epRangeStart = 0;
@@ -6633,6 +6783,7 @@
       document.body.classList.remove('player-mini');
       try { window.hongguo.win.setMini(false).catch(() => {}); } catch (_) {}
     }
+    clearSleepTimer(true);
     syncMediaKeys(false);
     state.lastWatchTick = 0;
     flushWatchStats();
@@ -10898,6 +11049,24 @@
         } catch (err) {
           showToast(err.message, 'error');
         }
+      } else if (action === 'dl-pause') {
+        try {
+          state.downloads = await window.hongguo.downloads.pause(el.dataset.id);
+          updateDownloadBadge();
+          renderDownloads();
+          showToast('正在暂停下载，断点会保留', 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'dl-resume') {
+        try {
+          state.downloads = await window.hongguo.downloads.resume(el.dataset.id);
+          updateDownloadBadge();
+          renderDownloads();
+          showToast('已继续下载，将从断点续传', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
       } else if (action === 'dl-remove') {
         try {
           state.downloads = await window.hongguo.downloads.remove(el.dataset.id);
@@ -11001,6 +11170,19 @@
         if (typeof fn === 'function') {
           try { await fn(val); } catch (err) { showToast((err && err.message) || '保存失败', 'error'); }
         }
+        return;
+      }
+      if (action === 'sleep-minutes') {
+        setSleepMinutes(Number(el.dataset.minutes) || 0);
+        return;
+      }
+      if (action === 'sleep-episode') {
+        setSleepAfterEpisode();
+        return;
+      }
+      if (action === 'sleep-cancel') {
+        clearSleepTimer(false);
+        closeModal();
         return;
       }
       if (action === 'mobile-copy') {

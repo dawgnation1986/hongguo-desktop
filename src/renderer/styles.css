@@ -12830,3 +12830,17 @@ body.player-mini .mini-grip { display: block; position: absolute; right: 0; bott
 body.player-mini .mini-grip:hover,
 body.player-mini .mini-grip.dragging { opacity: 1; }
 body.player-mini .player-controls { padding-right: 20px; }
+
+/* ---------------- v1.12.8：下载暂停 / 继续 + 睡眠定时 ---------------- */
+.dl-chip.paused { color: #ffcf80; }
+#btn-sleep.active { color: var(--accent); }
+#btn-sleep.active .ico { filter: drop-shadow(0 0 6px rgba(255, 77, 79, 0.45)); }
+#player-rail [data-action="player-sleep"].active .short-act-ico,
+#player-rail [data-action="player-sleep"].active .short-act-label { color: var(--accent); }
+body.player-mini .player-controls #btn-sleep { display: none; }
+.sleep-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.sleep-opt { flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 60px; padding: 8px 6px; }
+.sleep-opt b { font-size: 19px; font-weight: 800; line-height: 1.1; }
+.sleep-opt span { font-size: 11px; font-weight: 500; color: var(--text-3); }
+.sleep-episode { width: 100%; justify-content: center; gap: 7px; }
+.sleep-episode .ico { width: 15px; height: 15px; }

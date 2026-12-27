@@ -1,21 +1,21 @@
 {
-  "version": "1.12.7",
-  "tag": "v1.12.7",
-  "notes": "多人影院大厅的邀请卡片直接显示邀请二维码；置顶小窗右下角可拖拽调整大小（320×200 至 1280×900），并记住调整后的尺寸。其余功能与 v1.12.6 一致（追更提醒、搜索历史、片单分组备注与备份、播放器增强、下载中心 2.0、手机扫码看 / 遥控等）。",
-  "published_at": "2026-12-27T08:25:03Z",
+  "version": "1.12.8",
+  "tag": "v1.12.8",
+  "notes": "两个新功能：下载队列支持暂停 / 继续（保留断点、重启后可继续、排队任务可暂停）；播放器新增睡眠定时（15/30/45/60/90 分钟后暂停播放，或当前集播完停止连播）。",
+  "published_at": "2026-12-27T09:42:37Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.7-win-x64.zip",
-      "size": 212419013,
-      "sha256": "94ae9b8eac52a850bf24d26a47a7f403ebbec088429d4f7bc513f8512863891a",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.7/HongGuoDesktop-1.12.7-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.8-win-x64.zip",
+      "size": 212421391,
+      "sha256": "306689ec2260dffb6e3aa2f423090bfba58838c1fafe15134df7e380fb0c8e2f",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.8/HongGuoDesktop-1.12.8-win-x64.zip"
     },
     "win-x64-app": {
-      "name": "HongGuoDesktop-1.12.7-win-x64-app.zip",
-      "size": 24910001,
-      "sha256": "c36032b8d3e16cf2c2812ea57e62feda1c146816e44b7179e588f356d46c85df",
+      "name": "HongGuoDesktop-1.12.8-win-x64-app.zip",
+      "size": 24912100,
+      "sha256": "0fe3b4c1cc2e49488cac1578b44c10e7f6c62a329d09fa83adbccd450f8c4087",
       "base": "45.8.2",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.7/HongGuoDesktop-1.12.7-win-x64-app.zip"
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.8/HongGuoDesktop-1.12.8-win-x64-app.zip"
     }
   }
 }

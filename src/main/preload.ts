@@ -100,6 +100,8 @@ contextBridge.exposeInMainWorld('hongguo', {
     add: (args) => call('downloads:add', args),
     remove: (id) => call('downloads:remove', id),
     retry: (id) => call('downloads:retry', id),
+    pause: (id) => call('downloads:pause', id),
+    resume: (id) => call('downloads:resume', id),
     clearCompleted: () => call('downloads:clearCompleted'),
     openDir: () => call('downloads:openDir'),
     openFolder: (id) => call('downloads:openFolder', id),

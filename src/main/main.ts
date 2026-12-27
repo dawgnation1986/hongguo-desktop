@@ -1058,6 +1058,8 @@ function registerIpc() {
   });
   handle('downloads:remove', (id) => downloads.remove(id));
   handle('downloads:retry', (id) => downloads.retry(id));
+  handle('downloads:pause', (id) => downloads.pause(id));
+  handle('downloads:resume', (id) => downloads.resume(id));
   handle('downloads:clearCompleted', () => downloads.clearCompleted());
   handle('downloads:openDir', async () => {
     const dir = path.join(DATA_DIR, 'downloads');

@@ -88,11 +88,11 @@ class DownloadManager {
     this.store = store;
     this.onUpdate = onUpdate || (() => {});
     this.log = log;
-    this.tasks = store.getDownloads().map((t) =>
-      t && (t.status === 'error' || t.error)
-        ? { ...t, status: 'error', message: '下载失败', progress: Number(t.progress) || 0 }
-        : { ...t, status: 'done', progress: 100, message: '已完成' }
-    );
+    this.tasks = store.getDownloads().map((t) => {
+      if (t && t.status === 'paused') return { ...t, status: 'paused', message: '已暂停（可继续）', error: '', _pauseRequested: false };
+      if (t && (t.status === 'error' || t.error)) return { ...t, status: 'error', message: '下载失败', progress: Number(t.progress) || 0 };
+      return { ...t, status: 'done', progress: 100, message: '已完成' };
+    });
     this.queue = [];
     this.running = false;
   }
@@ -134,7 +134,7 @@ class DownloadManager {
   add({ seriesId, seriesName, cover, itemId, episodeNo, definition, sessionId, entryId, playInfo }) {
     if (!seriesId || !itemId) throw new Error('缺少剧集信息');
     const active = this.tasks.find(
-      (t) => t.seriesId === String(seriesId) && t.itemId === itemId && ['queued', 'fetching', 'downloading', 'muxing'].includes(t.status)
+      (t) => t.seriesId === String(seriesId) && t.itemId === itemId && ['queued', 'fetching', 'downloading', 'muxing', 'paused'].includes(t.status)
     );
     if (active) return active.id;
     const task = {
@@ -183,9 +183,56 @@ class DownloadManager {
   }
 
   clearCompleted() {
-    this.tasks = this.tasks.filter((t) => ['queued', 'fetching', 'downloading', 'muxing'].includes(t.status));
+    this.tasks = this.tasks.filter((t) => ['queued', 'fetching', 'downloading', 'muxing', 'paused'].includes(t.status));
     this._persist();
     this._emit();
+    return this.list();
+  }
+
+  _pauseErr() {
+    const e = new Error('PAUSED');
+    e.code = 'PAUSED';
+    return e;
+  }
+
+  /** 暂停下载：排队中直接暂停；下载中等待当前分段完成后暂停并保留断点，可随时继续 */
+  pause(id) {
+    const task = this.tasks.find((t) => t.id === id);
+    if (!task) throw new Error('下载任务不存在');
+    if (task.status === 'paused') return this.list();
+    if (task.status === 'queued') {
+      this.queue = this.queue.filter((t) => t.id !== id);
+      task.status = 'paused';
+      task.message = '已暂停（可继续）';
+      task.updatedAt = Date.now();
+      this._persist();
+      this._emit();
+      return this.list();
+    }
+    if (task.status === 'muxing') throw new Error('正在合成 MP4，请稍候再暂停');
+    if (['fetching', 'downloading'].includes(task.status)) {
+      task._pauseRequested = true;
+      task.message = '正在暂停（保存断点）…';
+      task.updatedAt = Date.now();
+      this._emit();
+      return this.list();
+    }
+    throw new Error('当前任务状态无法暂停');
+  }
+
+  /** 继续已暂停的下载：按断点续传，只补未完成的分段 */
+  resume(id) {
+    const task = this.tasks.find((t) => t.id === id);
+    if (!task) throw new Error('下载任务不存在');
+    if (task.status !== 'paused') return this.list();
+    task._pauseRequested = false;
+    task.status = 'queued';
+    task.message = '排队中（继续下载）';
+    task.error = '';
+    task.updatedAt = Date.now();
+    this.queue.push(task);
+    this._emit();
+    this._runNext();
     return this.list();
   }
 
@@ -400,11 +447,14 @@ class DownloadManager {
         let pos = trackName === 'video' ? vPos : aPos;
         for (let i = track.done; i < list.length; i++) {
           if (stop) throw new Error('下载已中断');
+          if (task._pauseRequested) throw this._pauseErr();
           const seg = list[i];
           const enc = await fetchRange(info.urls, { start: seg.start, end: seg.end }, 30000, (n) => limiter.take(n));
           if (stop) throw new Error('下载已中断');
+          if (task._pauseRequested) throw this._pauseErr();
           const clear = await dec.decryptBody(enc, info.isVideo);
           if (stop) throw new Error('下载已中断');
+          if (task._pauseRequested) throw this._pauseErr();
           fs.writeSync(fd, clear, 0, clear.length, pos);
           pos += clear.length;
           track.done = i + 1;
@@ -472,6 +522,7 @@ class DownloadManager {
       });
 
       const stat = fs.statSync(outPath);
+      delete task._pauseRequested;
       this._setTask(task, {
         status: 'done',
         progress: 100,
@@ -484,6 +535,13 @@ class DownloadManager {
     } catch (e) {
       stop = true;
       keepTmp = true; // 保留断点目录与状态文件，重试时从已完成的分段继续
+      if (e && e.code === 'PAUSED') {
+        delete task._pauseRequested;
+        this.log('[download] paused: ' + task.id);
+        this._setTask(task, { status: 'paused', message: '已暂停（可继续）', error: '' });
+        this._persist();
+        return;
+      }
       this.log('[download] failed: ' + (e && e.stack ? e.stack : e));
       this._setTask(task, {
         status: 'error',
@@ -532,6 +590,7 @@ class DownloadManager {
     }
     await fs.promises.copyFile(info.filePath, outPath);
     const stat = fs.statSync(outPath);
+    delete task._pauseRequested;
     this._setTask(task, {
       status: 'done',
       progress: 100,
@@ -578,6 +637,10 @@ class DownloadManager {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (task._pauseRequested) {
+          try { reader.cancel(); } catch (_) {}
+          throw this._pauseErr();
+        }
         const buf = Buffer.from(value);
         fs.writeSync(fd, buf);
         await limiter.take(buf.length);
@@ -603,6 +666,7 @@ class DownloadManager {
       fs.renameSync(partPath, outPath);
       ok = true;
       const stat = fs.statSync(outPath);
+      delete task._pauseRequested;
       this._setTask(task, {
         status: 'done',
         progress: 100,

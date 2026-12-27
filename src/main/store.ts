@@ -68,7 +68,7 @@ class Store {
     let h = readJson(this.historyFile, []);
     this.history = Array.isArray(h) ? h : [];
     let d = readJson(this.downloadsFile, []);
-    this.downloads = Array.isArray(d) ? d.filter((t) => t && t.status === 'done') : [];
+    this.downloads = Array.isArray(d) ? d.filter((t) => t && (t.status === 'done' || t.status === 'paused')) : [];
     const profile = readJson(this.profileFile, null);
     this.profile = profile && typeof profile === 'object' && (profile.nickname || profile.userId) ? profile : null;
     const favs = readJson(this.favoritesFile, []);
@@ -583,7 +583,13 @@ class Store {
   }
 
   saveDownloads(tasks) {
-    this.downloads = tasks.filter((t) => t && t.status === 'done').map((t) => ({ ...t }));
+    this.downloads = tasks
+      .filter((t) => t && (t.status === 'done' || t.status === 'paused'))
+      .map((t) => {
+        const c = { ...t };
+        delete c._pauseRequested;
+        return c;
+      });
     writeJson(this.downloadsFile, this.downloads);
   }
 }
