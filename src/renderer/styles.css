@@ -7452,6 +7452,8 @@ body[data-theme="card"] .me-recent-bar {
 .notif-type { font-size: 10px; padding: 2px 7px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); color: var(--text-2); }
 .notif-type.feedback_reply { background: rgba(250, 119, 5, 0.16); color: #ffb066; }
 .notif-type.update { background: rgba(79, 140, 255, 0.16); color: #8db1ff; }
+.notif-type.follow { background: rgba(52, 199, 89, 0.16); color: #4fd18b; }
+:is(body[data-theme="warm"], body[data-theme="card"]) .notif-type.follow { background: rgba(21, 128, 61, 0.12); color: #15803d; }
 .notif-dot { width: 7px; height: 7px; border-radius: 50%; background: #ff4d4f; margin-left: auto; box-shadow: 0 0 8px rgba(255, 77, 79, 0.7); }
 .notif-item-body { margin-top: 6px; font-size: 12.5px; line-height: 1.7; color: var(--text-2); white-space: pre-wrap; }
 .notif-item-foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 10.5px; color: var(--text-3); }
@@ -12709,3 +12711,104 @@ body[data-theme] .watch-page .btn.primary:hover:not(:disabled) {
   45% { opacity: 1; }
   100% { opacity: 1; transform: translate3d(0, 0, 0); }
 }
+
+/* ---------------- 搜索历史 / 题材入口（v1.12.6） ---------------- */
+.search-hist-head { display: flex; align-items: center; justify-content: space-between; }
+.search-hist-clear { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 12px; cursor: pointer; }
+.search-hist-clear:hover { color: var(--text); background: var(--panel-2); }
+.chip-btn.hist { border-style: dashed; }
+
+/* ---------------- 片单分组 / 备注 / 数据备份（v1.12.6） ---------------- */
+.fav-toolbar { display: flex; flex-direction: column; gap: 10px; margin: 2px 0 16px; }
+.fav-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fav-folder-hint { font-size: 12px; color: var(--text-3); margin-left: 4px; }
+.fav-tools-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fav-search { flex: 1 1 220px; min-width: 160px; }
+.fav-sort { width: auto; min-width: 112px; flex: 0 0 auto; }
+.fav-shown-count { font-size: 12px; color: var(--text-3); }
+.card.fav-hidden { display: none; }
+.card-note { margin-top: 4px; font-size: 11.5px; line-height: 1.5; color: var(--text-2); background: var(--panel-2); border-radius: 6px; padding: 4px 7px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.card-fav-tools { display: flex; gap: 6px; margin-top: 6px; }
+.card-tool { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 99px; background: transparent; color: var(--text-2); font-size: 11.5px; cursor: pointer; transition: 0.15s; }
+.card-tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-tool svg, .card-tool .ico { width: 13px; height: 13px; flex-shrink: 0; }
+.card-tool:hover { color: var(--text); border-color: var(--line-strong); background: var(--panel-2); }
+.fav-toolbar .btn { flex: 0 0 auto; }
+.fav-folder-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.fav-new-folder { display: flex; gap: 8px; align-items: center; }
+.fav-new-folder .form-input { flex: 1; min-width: 0; }
+.modal-field-label { font-size: 12.5px; color: var(--text-2); }
+:is(body[data-theme="warm"], body[data-theme="card"]) .card-note { background: var(--panel-2); color: var(--text-2); }
+:is(body[data-theme="warm"], body[data-theme="card"]) .card-tool:hover { background: var(--panel-2); }
+
+/* ---------------- 播放器增强：跳过片头尾 / 小窗 / 音量媒体键（v1.12.6） ---------------- */
+.speed-skip { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 7px; }
+.speed-skip-row { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.speed-skip-row span { flex: 1; }
+.speed-skip-row input { width: 52px; height: 26px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--text); font-size: 12px; text-align: center; padding: 0 4px; outline: none; -moz-appearance: textfield; }
+.speed-skip-row input::-webkit-outer-spin-button, .speed-skip-row input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.speed-skip-row input:focus { border-color: var(--accent); }
+.speed-skip-row em { font-style: normal; font-size: 11.5px; color: var(--text-3); }
+.speed-skip-hint { font-size: 11px; color: var(--text-3); }
+.num-unit { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-3); flex-shrink: 0; }
+.num-input { width: 72px; text-align: center; padding: 0 6px; }
+#btn-mini.active { color: var(--accent); }
+
+body.player-mini .sidebar,
+body.player-mini .titlebar,
+body.player-mini .player-side,
+body.player-mini .player-rail,
+body.player-mini .player-info,
+body.player-mini .player-topbar { display: none; }
+body.player-mini .player-controls { padding: 18px 10px 8px; }
+body.player-mini .player-controls .ctrl-btn.text-btn,
+body.player-mini .player-controls #sel-def,
+body.player-mini .player-controls #btn-download,
+body.player-mini .player-controls #btn-episodes,
+body.player-mini .player-controls #btn-mute,
+body.player-mini .player-controls .volume-slider,
+body.player-mini .player-controls #btn-danmaku,
+body.player-mini .player-controls .speed-wrap { display: none; }
+body.player-mini .player-controls .controls-row { gap: 6px; }
+body.player-mini .player-controls .time-text { font-size: 11px; }
+body.player-mini .player-controls .progress-wrap { padding: 5px 0; }
+body.player-mini .danmaku-layer { display: none; }
+
+/* ---------------- 下载中心 2.0：批量 / 限速 / 存储占用（v1.12.6） ---------------- */
+.dl-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.side-batch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.side-batch-hint { font-size: 11px; color: var(--text-3); }
+.batch-dl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.batch-dl-row label { font-size: 13px; color: var(--text-2); flex-shrink: 0; }
+.batch-dl-row .form-select { width: 170px; flex: 0 0 auto; }
+.storage-usage-block { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--panel); }
+.storage-usage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--text-2); }
+.storage-usage-empty { font-size: 12px; color: var(--text-3); }
+.storage-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.storage-row:first-of-type { border-top: none; }
+.storage-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.storage-row-main b { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.storage-row-main small { font-size: 11.5px; color: var(--text-3); line-height: 1.5; }
+.storage-row-size { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--text-2); min-width: 64px; text-align: right; flex-shrink: 0; }
+.storage-row-keep { font-size: 11px; color: var(--text-3); min-width: 44px; text-align: center; flex-shrink: 0; }
+.storage-total { padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+.storage-total b { color: var(--text); font-weight: 700; }
+
+/* ---------------- 多人影院增强：邀请二维码（v1.12.6） ---------------- */
+.watch-qr-modal .modal-body { align-items: center; text-align: center; }
+.watch-qr-box { width: 220px; max-width: 70vw; padding: 12px; border-radius: 14px; background: #fff; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28); }
+.watch-qr-box svg { display: block; width: 100%; height: auto; }
+.watch-qr-fail { font-size: 12.5px; color: var(--text-3); padding: 18px 12px; border: 1px dashed var(--line-strong); border-radius: 12px; }
+.watch-qr-sub { color: var(--text-3); font-size: 12px; }
+.watch-qr-tip { margin: 0; font-size: 11.5px; color: var(--text-3); line-height: 1.6; }
+.ps-room-qr { height: 26px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font-size: 11.5px; cursor: pointer; }
+.ps-room-qr:hover { color: var(--text); background: var(--panel-2); }
+
+/* ---------------- 手机扫码看 / 遥控（v1.12.6） ---------------- */
+.mobile-qr-modal .modal-body { align-items: center; text-align: center; }
+.mobile-qr-box { width: 200px; max-width: 68vw; padding: 12px; border-radius: 14px; background: #fff; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28); }
+.mobile-qr-box svg { display: block; width: 100%; height: auto; }
+.mobile-url-box { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.mobile-url-box code { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-2); word-break: break-all; text-align: left; line-height: 1.5; }
+.mobile-url-box .btn { flex: 0 0 auto; }
+.mobile-qr-tip { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--text-3); }

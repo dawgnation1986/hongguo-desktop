@@ -3,7 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, ipcMain, shell, Menu, session, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, globalShortcut, shell, Menu, session, Tray, nativeImage, Notification } = require('electron');
 const { HongguoAPI } = require('./api');
 const { Store } = require('./store');
 const { StreamServer } = require('./stream');
@@ -18,6 +18,8 @@ const siteSync = require('./site-sync');
 const watchSync = require('./watch-sync');
 const watchH264 = require('./watch-h264');
 const recovery = require('./recovery');
+const followWatch = require('./follow-watch');
+const { LanServer } = require('./lan-server');
 
 const DATA_DIR = process.env.HONGGUO_DATA_DIR
   ? path.resolve(process.env.HONGGUO_DATA_DIR)
@@ -54,6 +56,7 @@ let auxShutdown = false;
 let tray = null;
 let startupFeedPromise = null;
 let updateTimer = null;
+let lanServer = null;
 const playCache = new Map();
 const webStreamCache = new Map();
 const coverCache = new Map();
@@ -555,6 +558,134 @@ async function accountSnapshot(options = {}) {
   return next;
 }
 
+let miniState = null;
+const MAIN_MIN_W = 1120;
+const MAIN_MIN_H = 720;
+
+/** 置顶小窗：记住主窗口原始位置大小与置顶状态，缩成右上角悬浮小窗；再次调用恢复原样 */
+function setMiniWindow(on) {
+  const w = mainWindow;
+  if (!w || w.isDestroyed()) return false;
+  if (on) {
+    if (miniState) return true;
+    const b = w.getBounds();
+    miniState = { bounds: b, resizable: w.isResizable(), maximized: w.isMaximized() };
+    if (w.isMaximized()) {
+      try { w.unmaximize(); } catch (_) {}
+    }
+    try { w.setMinimumSize(360, 240); } catch (_) {}
+    try { w.setResizable(true); } catch (_) {}
+    try { w.setAlwaysOnTop(true, 'floating'); } catch (_) { try { w.setAlwaysOnTop(true); } catch (_) {} }
+    const W = 420;
+    const H = 316;
+    let x = b.x + Math.max(0, b.width - W - 24);
+    let y = b.y + 24;
+    try {
+      const area = screen.getDisplayMatching(b).workArea;
+      x = Math.min(Math.max(area.x + 8, x), area.x + area.width - W - 8);
+      y = Math.min(Math.max(area.y + 8, y), area.y + area.height - H - 8);
+    } catch (_) {}
+    w.setBounds({ x: Math.round(x), y: Math.round(y), width: W, height: H });
+    return true;
+  }
+  if (!miniState) return false;
+  const s = miniState;
+  miniState = null;
+  try { w.setAlwaysOnTop(false); } catch (_) {}
+  try { w.setMinimumSize(MAIN_MIN_W, MAIN_MIN_H); } catch (_) {}
+  try { w.setResizable(s.resizable !== false); } catch (_) {}
+  if (s.bounds && s.bounds.width >= 200 && s.bounds.height >= 200) {
+    try { w.setBounds(s.bounds); } catch (_) {}
+  }
+  if (s.maximized) {
+    try { w.maximize(); } catch (_) {}
+  }
+  try { w.show(); w.focus(); } catch (_) {}
+  return true;
+}
+
+let mediaKeysOn = false;
+const MEDIA_KEY_MAP = { MediaPlayPause: 'playpause', MediaNextTrack: 'next', MediaPreviousTrack: 'prev' };
+
+/** 仅在播放页注册媒体键，离开播放页立即释放，避免抢占其他播放器 */
+function setMediaKeys(on) {
+  const want = !!on;
+  if (want === mediaKeysOn) return { active: mediaKeysOn, ok: true };
+  let ok = true;
+  if (want) {
+    for (const acc of Object.keys(MEDIA_KEY_MAP)) {
+      try {
+        const r = globalShortcut.register(acc, () => {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('media:key', MEDIA_KEY_MAP[acc]);
+        });
+        if (r === false) ok = false;
+      } catch (_) { ok = false; }
+    }
+    mediaKeysOn = true;
+  } else {
+    try { for (const acc of Object.keys(MEDIA_KEY_MAP)) globalShortcut.unregister(acc); } catch (_) {}
+    mediaKeysOn = false;
+  }
+  return { active: mediaKeysOn, ok };
+}
+
+function dirBytes(dir) {
+  let total = 0;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return 0; }
+  for (const e of entries) {
+    if (!e || e.isSymbolicLink()) continue;
+    const p = path.join(dir, e.name);
+    try {
+      if (e.isDirectory()) total += dirBytes(p);
+      else if (e.isFile()) total += fs.statSync(p).size;
+    } catch (_) {}
+  }
+  return total;
+}
+
+function storageTargets() {
+  return [
+    { key: 'downloads', label: '已下载的视频', path: path.join(DATA_DIR, 'downloads'), cleanable: false, desc: '离线保存的标准 MP4，不会被自动清理' },
+    { key: 'tmp', label: '下载临时与断点文件', path: path.join(DATA_DIR, 'tmp'), cleanable: true, desc: '下载中断保留的断点目录，失败任务重试时用来续传' },
+    { key: 'stream', label: '视频流缓存', path: path.join(DATA_DIR, 'stream-cache'), cleanable: true, desc: '取流解密产生的临时分片，清理后播放按需重新生成' },
+    { key: 'episodes', label: '分集数据缓存', path: path.join(DATA_DIR, 'episodes-cache'), cleanable: true, desc: '分集列表缓存，清理后下次打开自动重新拉取' },
+    { key: 'watchH264', label: '放映厅转码成品', path: path.join(DATA_DIR, 'watch-h264'), cleanable: true, desc: '多人影院转码后跨房间复用的 MP4，清理后按需重新转码' },
+  ];
+}
+
+function storageUsage() {
+  const items = storageTargets().map((it) => {
+    const bytes = dirBytes(it.path);
+    return { key: it.key, label: it.label, desc: it.desc, cleanable: !!it.cleanable, bytes, exists: bytes > 0 };
+  });
+  const total = items.reduce((sum, i) => sum + i.bytes, 0);
+  let activeDownloads = 0;
+  try {
+    if (downloads) activeDownloads = downloads.list().filter((t) => ['queued', 'fetching', 'downloading', 'muxing'].includes(t.status)).length;
+  } catch (_) {}
+  return { items, total, activeDownloads };
+}
+
+function cleanStorage(target) {
+  const it = storageTargets().find((x) => x.key === target && x.cleanable);
+  if (!it) throw new Error('不支持清理该目录');
+  if (target === 'tmp' && downloads) {
+    const active = downloads.list().filter((x) => ['queued', 'fetching', 'downloading', 'muxing'].includes(x.status)).length;
+    if (active > 0) throw new Error('有下载任务进行中，请等待完成或移除任务后再清理临时文件');
+  }
+  const before = dirBytes(it.path);
+  try {
+    fs.rmSync(it.path, { recursive: true, force: true });
+  } catch (e) {
+    throw new Error('清理失败：' + ((e && e.message) || '文件可能正被占用'));
+  }
+  try { fs.mkdirSync(it.path, { recursive: true }); } catch (_) {}
+  const freed = Math.max(0, before - dirBytes(it.path));
+  log(`[storage] clean ${target} freed=${freed}`);
+  return { key: target, freed, usage: storageUsage() };
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -631,6 +762,8 @@ function registerIpc() {
     if (w) w.close();
   });
   handle('window:isMaximized', () => (mainWindow ? mainWindow.isMaximized() : false));
+  handle('win:setMini', (on) => setMiniWindow(!!on));
+  handle('media:setKeys', (on) => setMediaKeys(!!on));
 
   handle('app:quit', () => {
     quitting = true;
@@ -894,6 +1027,15 @@ function registerIpc() {
   handle('downloads:remove', (id) => downloads.remove(id));
   handle('downloads:retry', (id) => downloads.retry(id));
   handle('downloads:clearCompleted', () => downloads.clearCompleted());
+  handle('downloads:openDir', async () => {
+    const dir = path.join(DATA_DIR, 'downloads');
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+    const err = await shell.openPath(dir);
+    if (err) throw new Error(err);
+    return true;
+  });
+  handle('storage:usage', () => storageUsage());
+  handle('storage:clean', (target) => cleanStorage(String(target || '')));
   handle('downloads:openFolder', (id) => {
     const task = downloads.list().find((t) => t.id === id);
     if (!task || !task.filePath) throw new Error('文件不存在');
@@ -954,6 +1096,33 @@ function registerIpc() {
   handle('watch:getRecords', () => watchSync.getRecords());
   handle('watch:saveRecord', (record) => watchSync.saveRecord(record || {}));
   handle('watch:removeRecord', (roomId) => watchSync.removeRecord(roomId));
+  handle('watch:getChat', (payload) => store.getWatchChat(payload && payload.room_id));
+  handle('watch:appendChat', (payload) => store.appendWatchChat(payload && payload.room_id, payload && payload.messages));
+
+  handle('mobile:open', async () => {
+    if (!lanServer) {
+      lanServer = new LanServer({
+        assetsDir: path.join(__dirname, '..', 'renderer', 'mobile'),
+        getDownloads: () => (downloads ? downloads.list() : []),
+        getDownloadTask: (id) => (downloads ? downloads.list().find((t) => String(t.id) === String(id)) : null),
+        onCommand: (cmd) => {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mobile:command', cmd);
+        },
+        log,
+      });
+    }
+    return lanServer.start();
+  });
+  handle('mobile:close', () => {
+    if (lanServer) {
+      lanServer.stop();
+      lanServer = null;
+    }
+    return true;
+  });
+  ipcMain.on('mobile:pushState', (_e, st) => {
+    if (lanServer) lanServer.setPlayerState(st || {});
+  });
   handle('app:openExternal', async (url) => {
     const target = String(url || '');
     if (!/^https?:\/\//i.test(target)) throw new Error('仅支持打开网页链接');
@@ -979,6 +1148,74 @@ function registerIpc() {
   handle('favorites:get', () => store.getFavorites());
   handle('favorites:add', (entry) => store.addFavorite(entry));
   handle('favorites:remove', (seriesId) => store.removeFavorite(seriesId));
+  handle('favorites:setMeta', (args) => {
+    const a = args || {};
+    return store.setFavoriteMeta(a.seriesId, { folder: a.folder, note: a.note });
+  });
+  handle('favorites:renameFolder', (args) => {
+    const a = args || {};
+    return store.renameFavoriteFolder(a.from, a.to);
+  });
+
+  handle('prefs:getSeries', (seriesId) => store.getSeriesPrefs(seriesId));
+  handle('prefs:setSeries', (args) => {
+    const a = args || {};
+    return store.setSeriesPref(a.seriesId, a.patch || {});
+  });
+
+  handle('data:exportBackup', async () => {
+    const payload = store.exportBackup();
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const res = await dialog.showSaveDialog(win, {
+      title: '导出数据备份',
+      defaultPath: path.join(DATA_DIR, `hongguo-backup-${stamp}.json`),
+      filters: [{ name: 'JSON 备份', extensions: ['json'] }],
+    });
+    if (!res || res.canceled || !res.filePath) return { ok: false, canceled: true };
+    fs.writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf8');
+    return {
+      ok: true,
+      path: res.filePath,
+      counts: {
+        favorites: payload.favorites.length,
+        history: payload.history.length,
+        likes: payload.likes.length,
+        follows: payload.follows.length,
+      },
+    };
+  });
+
+  handle('data:importBackup', async (args) => {
+    const mode = args && args.mode === 'replace' ? 'replace' : 'merge';
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const res = await dialog.showOpenDialog(win, {
+      title: '导入数据备份',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON 备份', extensions: ['json'] }],
+    });
+    if (!res || res.canceled || !res.filePaths || !res.filePaths[0]) return { ok: false, canceled: true };
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8'));
+    } catch (e) {
+      throw new Error('备份文件不是有效的 JSON：' + ((e && e.message) || '解析失败'));
+    }
+    if (!parsed || parsed.kind !== 'data-backup') throw new Error('这不是红果桌面版导出的备份文件');
+    const out = store.importBackup(parsed, { mode });
+    log(`[backup] import mode=${mode} from=${res.filePaths[0]} counts=${JSON.stringify(out.counts)}`);
+    return { ok: true, mode, path: res.filePaths[0], counts: out.counts };
+  });
+
+  handle('follow:list', () => followWatch.list());
+  handle('follow:markRead', (id) => followWatch.markRead(id));
+  handle('follow:clearRead', () => followWatch.clearRead());
+  handle('follow:check', async (options) => {
+    const res = await followWatch.check(options || {});
+    const st = followWatch.list();
+    try { sendToAll('follow:update', st); } catch (_) {}
+    return { ...st, checked: res.checked || 0, updated: res.updated || 0, errors: res.errors || [], skipped: !!res.skipped, busy: !!res.busy };
+  });
 
   handle('likes:get', () => store.getLikes());
   handle('likes:set', (args) => {
@@ -1061,6 +1298,29 @@ app.whenReady().then(async () => {
     });
     streamServer = new StreamServer({ workerPath, log });
     await streamServer.start();
+    followWatch.init({
+      dataDir: DATA_DIR,
+      store,
+      api,
+      log,
+      notify: (n) => {
+        try {
+          if (!Notification.isSupported()) return;
+          const nt = new Notification({ title: n.title || '片单更新', body: `${n.body || ''}　点击查看` });
+          nt.on('click', () => {
+            try {
+              if (mainWindow) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+                mainWindow.webContents.send('follow:open', { seriesId: n.seriesId, noticeId: n.id });
+              }
+            } catch (_) {}
+          });
+          nt.show();
+        } catch (_) {}
+      },
+    });
     downloads = new DownloadManager({
       api,
       appSdk,
@@ -1179,6 +1439,8 @@ app.on('before-quit', () => {
     clearTimeout(updateTimer);
     updateTimer = null;
   }
+  try { if (lanServer) { lanServer.stop(); lanServer = null; } } catch (_) {}
+  try { globalShortcut.unregisterAll(); } catch (_) {}
   try { appSdk.stopVideoWorkers(); } catch (_) {}
   try { watchH264.stop(); } catch (_) {}
   try { siteSync.destroy(); } catch (_) {}

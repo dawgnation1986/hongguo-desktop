@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0c10" />
+    <meta name="format-detection" content="telephone=no" />
+    <title>红果短剧 · 手机遥控</title>
+    <link rel="stylesheet" href="mobile.css" />
+  </head>
+  <body>
+    <div class="glow glow-a" aria-hidden="true"></div>
+    <div class="glow glow-b" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">剧</span>
+        <div class="brand-text">
+          <strong>红果短剧</strong>
+          <small>手机遥控 · 局域网直连</small>
+        </div>
+      </div>
+      <span class="conn" id="conn"><i class="conn-dot" id="conn-dot"></i><span id="conn-text">连接中…</span></span>
+    </header>
+
+    <main class="wrap">
+      <nav class="tabs" role="tablist" aria-label="功能切换">
+        <button class="tab active" id="tab-remote" type="button" role="tab" aria-selected="true">遥控播放</button>
+        <button class="tab" id="tab-offline" type="button" role="tab" aria-selected="false">下载看剧</button>
+      </nav>
+
+      <section id="panel-remote" class="panel" aria-label="遥控播放">
+        <article class="card hero">
+          <div class="hero-kicker"><span class="pulse" id="hero-pulse"></span><span id="now-state">等待电脑开始播放…</span></div>
+          <h1 id="series-name">未在播放</h1>
+          <p class="hero-sub" id="episode-name">在电脑客户端打开一部剧并进入播放页，这里就会出现剧名和进度</p>
+
+          <div class="progress-block">
+            <div class="progress-track" id="progress-track" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+              <div class="progress-fill" id="progress-fill"></div>
+              <div class="progress-thumb" id="progress-thumb"></div>
+            </div>
+            <div class="time-row"><span id="time-cur">00:00</span><span id="time-dur">00:00</span></div>
+          </div>
+
+          <div class="transport">
+            <button class="icon-btn" id="btn-prev" type="button" aria-label="上一集">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.5v13M18.5 6.2v11.6c0 .6-.7 1-1.2.7l-8.6-5.8a.8.8 0 0 1 0-1.4l8.6-5.8c.5-.3 1.2 0 1.2.7Z" /></svg>
+            </button>
+            <button class="play-btn" id="btn-toggle" type="button" aria-label="播放或暂停">
+              <svg id="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6c0 .7.8 1.2 1.4.8l10-6.8c.6-.4.6-1.2 0-1.6l-10-6.8c-.6-.4-1.4 0-1.4.8Z" /></svg>
+            </button>
+            <button class="icon-btn" id="btn-next" type="button" aria-label="下一集">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5.5v13M5.5 6.2v11.6c0 .6.7 1 1.2.7l8.6-5.8a.8.8 0 0 0 0-1.4L6.7 5.5c-.5-.3-1.2 0-1.2.7Z" /></svg>
+            </button>
+          </div>
+
+          <div class="seek-row">
+            <button class="chip-btn" id="btn-back" type="button">后退 15 秒</button>
+            <button class="chip-btn" id="btn-fwd" type="button">前进 15 秒</button>
+          </div>
+
+          <div class="rate-row">
+            <span class="rate-label">倍速</span>
+            <div class="rate-chips" id="rate-chips"></div>
+          </div>
+
+          <p class="hint" id="remote-hint">拖动进度条可定位；能否切到下一集取决于电脑端账号的可播放范围。</p>
+        </article>
+      </section>
+
+      <section id="panel-offline" class="panel hidden" aria-label="下载看剧">
+        <article class="card">
+          <div class="list-head">
+            <div>
+              <h2>电脑已下载的短剧</h2>
+              <p class="list-sub">直接读取电脑上的 MP4，不占用电脑正在播放的进度</p>
+            </div>
+            <button class="btn ghost small" id="btn-refresh-dl" type="button">刷新</button>
+          </div>
+          <div id="dl-list" class="dl-list"><div class="empty">正在读取下载列表…</div></div>
+        </article>
+      </section>
+
+      <section id="viewer" class="viewer hidden" aria-label="视频播放">
+        <div class="viewer-head">
+          <button class="btn ghost small" id="viewer-back" type="button">返回列表</button>
+          <span id="viewer-title" class="viewer-title"></span>
+        </div>
+        <video id="mobile-video" class="mobile-video" controls playsinline preload="metadata"></video>
+        <p class="hint">视频从电脑的下载目录实时传输，首次加载或拖动进度可能需要等一两秒。</p>
+      </section>
+    </main>
+
+    <footer class="foot">手机与电脑需连接同一 Wi-Fi · 关闭电脑端「手机扫码看 / 遥控」后链接失效</footer>
+    <script src="mobile.js"></script>
+  </body>
+</html>

@@ -61,6 +61,24 @@ function ffmpegPlatformAsset() {
   return `linux-${arch}`;
 }
 
+/** 下载限速令牌桶：按字节累计应等待时间，速率 0 表示不限速 */
+class RateLimiter {
+  constructor(bytesPerSec) {
+    this.rate = Number(bytesPerSec) > 0 ? Number(bytesPerSec) : 0;
+    this.nextAt = 0;
+  }
+  async take(bytes) {
+    if (!this.rate) return;
+    const n = Math.max(0, Number(bytes) || 0);
+    if (!n) return;
+    const now = Date.now();
+    if (this.nextAt < now) this.nextAt = now;
+    this.nextAt += (n / this.rate) * 1000;
+    const wait = this.nextAt - now;
+    if (wait > 4) await sleep(Math.min(wait, 60000));
+  }
+}
+
 class DownloadManager {
   constructor({ api, appSdk, dataDir, workerPath, store, onUpdate, log = () => {} }) {
     this.api = api;
@@ -214,6 +232,8 @@ class DownloadManager {
 
   async _runTask(task) {
     const tmpDir = this._dlTmpDir(task);
+    const limitKB = Math.max(0, Number((this.store.getSettings() || {}).downloadLimitKB) || 0);
+    const limiter = new RateLimiter(limitKB * 1024);
     let vDec = null;
     let aDec = null;
     let vFd = null;
@@ -381,7 +401,7 @@ class DownloadManager {
         for (let i = track.done; i < list.length; i++) {
           if (stop) throw new Error('下载已中断');
           const seg = list[i];
-          const enc = await fetchRange(info.urls, { start: seg.start, end: seg.end });
+          const enc = await fetchRange(info.urls, { start: seg.start, end: seg.end }, 30000, (n) => limiter.take(n));
           if (stop) throw new Error('下载已中断');
           const clear = await dec.decryptBody(enc, info.isVideo);
           if (stop) throw new Error('下载已中断');
@@ -532,6 +552,8 @@ class DownloadManager {
     const partPath = path.join(tmpDir, 'legacy.mp4');
     let fd = null;
     let ok = false;
+    const limitKB = Math.max(0, Number((this.store.getSettings() || {}).downloadLimitKB) || 0);
+    const limiter = new RateLimiter(limitKB * 1024);
     try {
       let exist = 0;
       try { exist = fs.statSync(partPath).size; } catch (_) { exist = 0; }
@@ -558,6 +580,7 @@ class DownloadManager {
         if (done) break;
         const buf = Buffer.from(value);
         fs.writeSync(fd, buf);
+        await limiter.take(buf.length);
         received += buf.length;
         const now = Date.now();
         if (now - lastEmit >= 250) {
@@ -643,4 +666,4 @@ class DownloadManager {
   }
 }
 
-module.exports = { DownloadManager, sanitizeName, findInPath };
+module.exports = { DownloadManager, sanitizeName, findInPath, RateLimiter };

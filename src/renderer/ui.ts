@@ -51,7 +51,10 @@
         ${dur > 0 ? `<div class="card-resume-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
       </div>`;
     }
-    return `<div class="card${resume ? ' resume-card' : ''}" data-action="${action}" data-series-id="${esc(item.series_id)}" title="${esc(resume ? `继续第 ${Math.max(1, Math.floor(Number(resume.item_index) || 1))} 集 ${item.name}` : item.name)}">
+    const favAttrs = opts.favTools
+      ? ` data-fav-key="1" data-fav-hay="${esc(opts.favHay || '')}"`
+      : '';
+    return `<div class="card${resume ? ' resume-card' : ''}" data-action="${action}" data-series-id="${esc(item.series_id)}" title="${esc(resume ? `继续第 ${Math.max(1, Math.floor(Number(resume.item_index) || 1))} 集 ${item.name}` : item.name)}"${favAttrs}>
       <div class="card-cover">
         ${coverTag(item.cover, 'card-img', item.series_id)}
         <div class="card-shade"></div>
@@ -63,6 +66,11 @@
       </div>
       <div class="card-title">${esc(item.name)}</div>
       <div class="card-sub">${tags || '短剧'}${resume ? ` · ${resume.resume_source === 'account' ? '账号进度' : '本机进度'}` : ''}</div>
+      ${item.note ? `<div class="card-note" title="${esc(item.note)}">${esc(item.note)}</div>` : ''}
+      ${opts.favTools ? `<div class="card-fav-tools">
+        <button class="card-tool" type="button" data-action="fav-folder-pick" data-series-id="${esc(item.series_id)}" title="设置分组">${ctx.icon('folder')}<span>${esc(item.folder || '未分组')}</span></button>
+        <button class="card-tool" type="button" data-action="fav-note-edit" data-series-id="${esc(item.series_id)}" title="编辑备注">${ctx.icon('edit')}<span>${item.note ? '改备注' : '备注'}</span></button>
+      </div>` : ''}
     </div>`;
   }
 

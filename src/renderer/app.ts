@@ -220,6 +220,11 @@
       closeAction: 'tray',
       autoUpdate: true,
       autoDownloadUpdate: true,
+      downloadLimitKB: 0,
+      skipIntroSec: 0,
+      skipOutroSec: 0,
+      perSeriesMemory: true,
+      mediaKeys: true,
     },
     update: {
       phase: 'idle',
@@ -241,6 +246,7 @@
     settingsFeedbackTab: 'feedback',
     themePreview: null,
     site: { deviceId: '', deviceInfo: null, unread: 0, items: [], feedbacks: [], loading: false, error: '' },
+    follow: { notices: [], unread: 0, lastCheckAt: 0 },
     agreement: { version: 0, title: '', content: '', updated_at: '', acceptedVersion: 0, accepted: false, acceptedAt: '', source: '' },
     agreementModal: null as any,
     updateDialogVersion: '',
@@ -344,6 +350,13 @@
     playerTimer: null,
     loadingDrag: false,
     modalConfirm: null,
+    modalText: null,
+    modalFavSid: '',
+    favView: { folder: 'all', query: '', sort: 'recent' },
+    seriesPrefCache: {},
+    miniWindow: false,
+    mobileUrl: '',
+    storageUsage: null,
     shorts: null,
     creator: null,
     discoverTab: '8',
@@ -2204,13 +2217,53 @@
     }
   }
 
+  const SEARCH_HISTORY_KEY = 'hg_search_history_v1';
+  const SEARCH_TOPICS = ['都市爱情', '古装', '玄幻', '悬疑探案', '家庭温情', '年代', '逆袭', '脑洞', '真人剧', '漫剧', 'AI剧'];
+
+  function getSearchHistory() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || '[]');
+      return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x.trim()).slice(0, 12) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function pushSearchHistory(value) {
+    const word = String(value || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!word) return;
+    const list = [word, ...getSearchHistory().filter((x) => x !== word)].slice(0, 12);
+    try { localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list)); } catch (_) {}
+  }
+
+  function clearSearchHistory() {
+    try { localStorage.removeItem(SEARCH_HISTORY_KEY); } catch (_) {}
+  }
+
+  function searchHistoryHtml() {
+    const list = getSearchHistory();
+    if (!list.length) return '';
+    return `<div class="search-hot search-hist">
+        <div class="search-hot-title search-hist-head"><span>搜索历史</span><button class="search-hist-clear" data-action="search-hist-clear" title="清空搜索历史">${ICON('trash')}<span>清空</span></button></div>
+        <div class="chip-row">${list.map((w) => `<button class="chip-btn hist" data-action="search-word" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+      </div>`;
+  }
+
   function renderSearchDropdown() {
     if (!els.searchDropdown || !els.searchInput) return;
     const items = state.suggestItems || [];
     if (!items.length) {
       const q = els.searchInput.value.trim();
       if (!q) {
-        hideSearchDropdown();
+        const hist = getSearchHistory();
+        if (!hist.length) {
+          hideSearchDropdown();
+          return;
+        }
+        els.searchDropdown.innerHTML = `<div class="sd-note">最近搜索</div>` + hist
+          .map((w) => `<div class="sd-item" data-query="${esc(w)}"><span class="sd-ico">${ICON('history')}</span><span class="sd-name">${esc(w)}</span></div>`)
+          .join('');
+        els.searchDropdown.classList.remove('hidden');
         return;
       }
       els.searchDropdown.innerHTML = `<div class="sd-note">按 Enter 搜索“${esc(q)}”</div>`;
@@ -2236,7 +2289,8 @@
     clearTimeout(scheduleSuggest._timer);
     if (!q) {
       state.suggestToken++;
-      hideSearchDropdown();
+      state.suggestItems = [];
+      renderSearchDropdown();
       return;
     }
     scheduleSuggest._timer = setTimeout(() => {
@@ -2294,6 +2348,7 @@
       if (els.searchInput) els.searchInput.focus();
       return;
     }
+    pushSearchHistory(q);
     hideSearchDropdown();
     syncSearchInput(q);
     try {
@@ -2306,6 +2361,7 @@
   function goSearch(query, page = 1) {
     const q = String(query || '').trim();
     if (!q) return;
+    pushSearchHistory(q);
     const p = Math.max(1, parseInt(page, 10) || 1);
     if (state.page === 'search') {
       state.params = { query: q, page: p };
@@ -2333,9 +2389,14 @@
         <h1 class="page-title">搜索短剧</h1>
         <p class="page-sub">输入剧名、演员或关键词，搜索结果直接来自红果短剧官网，支持实时联想与分页。</p>
       </div>
+      ${searchHistoryHtml()}
       <div class="search-hot">
-        <div class="search-hot-title">快捷搜索</div>
+        <div class="search-hot-title">热门搜索</div>
         <div class="chip-row">${HOT_WORDS.map((w) => `<button class="chip-btn" data-action="search-word" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+      </div>
+      <div class="search-hot">
+        <div class="search-hot-title">按题材找剧</div>
+        <div class="chip-row">${SEARCH_TOPICS.map((w) => `<button class="chip-btn" data-action="search-word" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
       </div>
     </div>`);
     requestAnimationFrame(() => {
@@ -4246,6 +4307,126 @@
     </div>`);
   }
 
+  /* ---------------- 片单分组 / 备注 / 筛选 ---------------- */
+
+  function favViewState() {
+    if (!state.favView || typeof state.favView !== 'object') state.favView = { folder: 'all', query: '', sort: 'recent' };
+    const v = state.favView;
+    if (!v.folder) v.folder = 'all';
+    if (typeof v.query !== 'string') v.query = '';
+    if (v.sort !== 'name' && v.sort !== 'folder') v.sort = 'recent';
+    return v;
+  }
+
+  function favFolderNames(list) {
+    const seen = [];
+    for (const f of list || []) {
+      const name = String((f && f.folder) || '').trim();
+      if (name && !seen.includes(name)) seen.push(name);
+    }
+    seen.sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+    return seen;
+  }
+
+  function filterFavorites(list, view) {
+    const v = view || favViewState();
+    const kw = String(v.query || '').trim().toLowerCase();
+    const picked = (list || []).filter((f) => {
+      const folder = String((f && f.folder) || '').trim();
+      if (v.folder === '__none') { if (folder) return false; }
+      else if (v.folder !== 'all' && folder !== v.folder) return false;
+      if (kw) {
+        const hay = `${f.series_name || ''} ${(f.tags || []).join(' ')} ${folder} ${f.note || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    const byRecent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
+    if (v.sort === 'name') return picked.slice().sort((a, b) => String(a.series_name || '').localeCompare(String(b.series_name || ''), 'zh-Hans-CN') || byRecent(a, b));
+    if (v.sort === 'folder') return picked.slice().sort((a, b) => String(a.folder || '').localeCompare(String(b.folder || ''), 'zh-Hans-CN') || byRecent(a, b));
+    return picked.slice().sort(byRecent);
+  }
+
+  function applyFavFilterDom() {
+    const v = favViewState();
+    const kw = String(v.query || '').trim().toLowerCase();
+    let shown = 0;
+    $$('.fav-grid .card[data-fav-key]').forEach((el) => {
+      const ok = !kw || String(el.dataset.favHay || '').includes(kw);
+      el.classList.toggle('fav-hidden', !ok);
+      if (ok) shown++;
+    });
+    const count = $('#fav-shown-count');
+    if (count) count.textContent = kw ? `筛选出 ${shown} 部` : '';
+    const empty = $('#fav-empty-filter');
+    if (empty) empty.classList.toggle('hidden', !!(kw && shown > 0));
+  }
+
+  async function setFavMeta(seriesId, patch) {
+    try {
+      state.favorites = await window.hongguo.favorites.setMeta(seriesId, patch || {});
+      if (state.page === 'favorites') renderFavorites();
+    } catch (err) {
+      showToast((err && err.message) || '保存失败，请稍后重试', 'error');
+    }
+  }
+
+  function openTextDialog(options) {
+    const o = options || {};
+    state.modalText = typeof o.onOk === 'function' ? o.onOk : null;
+    const root = $('#modal-root');
+    if (!root) return;
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small" role="dialog" aria-modal="true" aria-label="${esc(o.title || '输入')}">
+        <div class="modal-head"><h2>${esc(o.title || '')}</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body">
+          ${o.label ? `<label class="modal-field-label" for="modal-text-input">${esc(o.label)}</label>` : ''}
+          <input class="form-input" id="modal-text-input" type="text" maxlength="${Number(o.maxlength) || 100}" placeholder="${esc(o.placeholder || '')}" value="${esc(o.value || '')}" autocomplete="off" />
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" type="button" data-action="modal-close">取消</button>
+          <button class="btn primary" type="button" data-action="modal-text-ok">${esc(o.confirmText || '保存')}</button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+    const input = $('#modal-text-input');
+    if (input) { try { input.focus(); input.select(); } catch (_) {} }
+  }
+
+  function openFolderDialog(seriesId) {
+    const f = (state.favorites || []).find((x) => String(x.series_id) === String(seriesId));
+    if (!f) return;
+    const folders = favFolderNames(state.favorites || []);
+    const cur = String(f.folder || '').trim();
+    state.modalFavSid = String(seriesId);
+    state.modalConfirm = null;
+    state.modalText = null;
+    const root = $('#modal-root');
+    if (!root) return;
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small" role="dialog" aria-modal="true" aria-label="设置分组">
+        <div class="modal-head"><h2>设置分组</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body">
+          <p class="confirm-text">《${esc(f.series_name || '这部短剧')}》当前：${cur ? `「${esc(cur)}」` : '未分组'}</p>
+          <div class="fav-folder-picks">
+            <button class="chip-btn ${!cur ? 'active' : ''}" type="button" data-action="fav-folder-set" data-folder="">未分组</button>
+            ${folders.map((n) => `<button class="chip-btn ${cur === n ? 'active' : ''}" type="button" data-action="fav-folder-set" data-folder="${esc(n)}">${esc(n)}</button>`).join('')}
+          </div>
+          <label class="modal-field-label" for="fav-new-folder-input">新建分组并移入</label>
+          <div class="fav-new-folder">
+            <input class="form-input" id="fav-new-folder-input" type="text" maxlength="30" placeholder="例如：甜宠 / 等更新 / 值得重刷" autocomplete="off" />
+            <button class="btn ghost" type="button" data-action="fav-folder-new-ok">创建并移入</button>
+          </div>
+        </div>
+        <div class="modal-foot"><button class="btn ghost" type="button" data-action="modal-close">取消</button></div>
+      </div>
+    </div>`;
+    injectIcons(root);
+    const input = $('#fav-new-folder-input');
+    if (input) { try { input.focus(); } catch (_) {} }
+  }
+
   function renderFavorites() {
     const localList = state.favorites || [];
     const localLikes = state.likes || [];
@@ -4348,28 +4529,59 @@
       const hs = state.accountLib.history;
       if (!hs.loaded && !hs.loading && !hs.error) setTimeout(() => loadAccountLibrary('history'), 0);
     }
-    const cards = localList.map((f) =>
-      seriesCard(
+    const favView = favViewState();
+    const folders = favFolderNames(localList);
+    if (favView.folder !== 'all' && favView.folder !== '__none' && !folders.includes(favView.folder)) favView.folder = 'all';
+    const shownList = filterFavorites(localList, favView);
+    const ungrouped = localList.filter((f) => !String(f.folder || '').trim()).length;
+    const folderCount = (name) => localList.filter((f) => String(f.folder || '').trim() === name).length;
+    const cards = shownList.map((f) => {
+      const folder = String(f.folder || '').trim();
+      const hay = `${f.series_name || ''} ${(f.tags || []).join(' ')} ${folder} ${f.note || ''}`.toLowerCase();
+      return seriesCard(
         {
           series_id: f.series_id,
           name: f.series_name,
           cover: f.series_cover || '',
           tags: f.tags || [],
           right_text: f.right_text || '',
+          folder,
+          note: f.note || '',
         },
-        { removeFav: true, resumeDirect: true, resume: pickLatestResumeRecord(f.series_id) }
-      )
-    );
+        { removeFav: true, resumeDirect: true, resume: pickLatestResumeRecord(f.series_id), favTools: true, favHay: hay }
+      );
+    });
+    const kw = String(favView.query || '').trim();
+    const toolbarHTML = localList.length ? `<div class="fav-toolbar">
+        <div class="fav-folders">
+          <button class="chip-btn ${favView.folder === 'all' ? 'active' : ''}" type="button" data-action="fav-folder" data-folder="all">全部 (${localList.length})</button>
+          ${ungrouped || folders.length ? `<button class="chip-btn ${favView.folder === '__none' ? 'active' : ''}" type="button" data-action="fav-folder" data-folder="__none">未分组 (${ungrouped})</button>` : ''}
+          ${folders.map((n) => `<button class="chip-btn ${favView.folder === n ? 'active' : ''}" type="button" data-action="fav-folder" data-folder="${esc(n)}">${esc(n)} (${folderCount(n)})</button>`).join('')}
+          <span class="fav-folder-hint">点卡片下方「未分组」可设分组，点「备注」写一句话</span>
+        </div>
+        <div class="fav-tools-row">
+          <input class="form-input fav-search" id="fav-search-input" type="search" placeholder="搜索剧名、标签或备注" value="${esc(kw)}" aria-label="搜索片单" />
+          <select class="form-select fav-sort" id="fav-sort-select" aria-label="排序方式">
+            <option value="recent" ${favView.sort === 'recent' ? 'selected' : ''}>最近收藏</option>
+            <option value="name" ${favView.sort === 'name' ? 'selected' : ''}>按剧名</option>
+            <option value="folder" ${favView.sort === 'folder' ? 'selected' : ''}>按分组</option>
+          </select>
+          ${favView.folder !== 'all' && favView.folder !== '__none' ? `<button class="btn small ghost" type="button" data-action="fav-folder-rename" data-folder="${esc(favView.folder)}">${ICON('edit')}<span>重命名</span></button><button class="btn small ghost" type="button" data-action="fav-folder-delete" data-folder="${esc(favView.folder)}">${ICON('trash')}<span>删除分组</span></button>` : ''}
+          <span class="fav-shown-count" id="fav-shown-count">${kw ? `筛选出 ${shownList.length} 部` : ''}</span>
+        </div>
+      </div>` : '';
+    const gridHTML = shownList.length
+      ? `<div class="card-grid library-grid fav-grid">${cards.join('')}</div>`
+      : localList.length
+        ? `<div class="empty-state" id="fav-empty-filter"><div class="empty-ico">${ICON(favView.folder === 'all' ? 'search' : 'folder')}</div><div class="empty-title">没有符合条件的剧</div><div class="empty-desc">${favView.folder === 'all' ? '换个关键词再试试，或清除筛选查看整个片单' : '在卡片的「未分组 / 分组」按钮里把这组剧移进来，或切回「全部」'}</div><button class="btn primary" type="button" data-action="fav-filter-reset">查看全部片单</button></div>`
+        : emptyState('star', '片单还是空的', '在剧集详情页点击“收藏”，就能在这里快速找到', '去首页看看', 'go-home');
     setView(`<div class="page-wrap">
       <div class="page-head">
-        <div><h1 class="page-title">我的片单</h1><p class="page-sub">${localList.length ? `本机共收藏 ${localList.length} 部短剧，点击卡片直接续播上次进度` : '本机收藏的短剧会出现在这里'}</p></div>
+        <div><h1 class="page-title">我的片单</h1><p class="page-sub">${localList.length ? `本机共收藏 ${localList.length} 部短剧${folders.length ? `，分为 ${folders.length} 个分组` : ''}，点击卡片直接续播上次进度` : '本机收藏的短剧会出现在这里'}</p></div>
       </div>
       ${tabsHTML}
-      ${
-        localList.length
-          ? `<div class="card-grid library-grid">${cards.join('')}</div>`
-          : emptyState('star', '片单还是空的', '在剧集详情页点击“收藏”，就能在这里快速找到', '去首页看看', 'go-home')
-      }
+      ${toolbarHTML}
+      ${gridHTML}
     </div>`);
   }
 
@@ -4422,10 +4634,16 @@
       </div>`);
     }
 
+    const totalBytes = list.reduce((sum, t) => sum + (Number(t.size) || 0), 0);
+    const limitKB = Math.max(0, Math.round(Number(state.settings.downloadLimitKB) || 0));
+    const limitNote = limitKB > 0 ? ` · 限速 ${limitKB} KB/s` : '';
     setView(`<div class="page-wrap">
       <div class="page-head">
-        <div><h1 class="page-title">下载管理</h1><p class="page-sub">下载后自动解密并保存为标准 MP4，保存在本地 data/downloads</p></div>
-        ${finished.length ? `<button class="btn ghost" data-action="dl-clear">${ICON('trash')}<span>清空记录</span></button>` : ''}
+        <div><h1 class="page-title">下载管理</h1><p class="page-sub">下载后自动解密并保存为标准 MP4，保存在本地 data/downloads${totalBytes ? ` · 已占用 ${fmtSize(totalBytes)}` : ''}${limitNote}</p></div>
+        <div class="dl-head-actions">
+          <button class="btn ghost" data-action="dl-open-dir">${ICON('folder')}<span>下载目录</span></button>
+          ${finished.length ? `<button class="btn ghost" data-action="dl-clear">${ICON('trash')}<span>清空记录</span></button>` : ''}
+        </div>
       </div>
       ${
         list.length
@@ -4455,6 +4673,279 @@
     els.playerView.classList.remove('hidden');
   }
 
+  /* ---------------- 手机扫码看 / 遥控 ---------------- */
+
+  let mobileStateTimer: any = null;
+
+  function pushMobileState(force = false) {
+    if (!window.hongguo.mobile || !window.hongguo.mobile.pushState) return;
+    const send = () => {
+      mobileStateTimer = null;
+      const pl = state.player;
+      const v = els.video;
+      if (!pl || state.page !== 'player' || !v) {
+        window.hongguo.mobile.pushState({ hasPlayer: false });
+        return;
+      }
+      const ep = pl.episodes[pl.index] || {};
+      const dur = (pl.meta && pl.meta.duration) || v.duration || 0;
+      const freeCount = freeCountFor(pl.series, pl.episodes);
+      window.hongguo.mobile.pushState({
+        hasPlayer: true,
+        playing: !v.paused && !v.ended,
+        seriesId: String(pl.series.series_id || ''),
+        seriesName: String(pl.series.name || ''),
+        episodeIndex: pl.index + 1,
+        episodeTotal: pl.episodes.length,
+        episodeName: ep.episode_name || ep.name || ep.title || `第 ${pl.index + 1} 集`,
+        positionMs: Math.round((Number(v.currentTime) || 0) * 1000),
+        durationMs: Math.round(dur * 1000),
+        rate: Number(v.playbackRate) || 1,
+        canPrev: pl.index > 0,
+        canNext: pl.index + 1 < pl.episodes.length && pl.index + 2 <= freeCount,
+        guestControlled: watchIsGuestControlled(),
+      });
+    };
+    if (force) {
+      if (mobileStateTimer) clearTimeout(mobileStateTimer);
+      send();
+      return;
+    }
+    if (mobileStateTimer) return;
+    mobileStateTimer = setTimeout(send, 450);
+  }
+
+  function handleMobileCommand(cmd) {
+    const c = cmd || {};
+    const p = state.player;
+    const v = els.video;
+    if (!p || state.page !== 'player' || !v) {
+      pushMobileState(true);
+      return false;
+    }
+    if (watchIsGuestControlled()) {
+      pushMobileState(true);
+      return false;
+    }
+    const dur = (p.meta && p.meta.duration) || v.duration || 0;
+    const clampSec = (t) => Math.max(0, Math.min(dur > 0 ? Math.max(0, dur - 0.2) : 1e9, t));
+    if (c.cmd === 'toggle') {
+      if (state.msePlayer) state.msePlayer.toggle();
+    } else if (c.cmd === 'prev') {
+      switchEpisodeRelative(-1);
+    } else if (c.cmd === 'next') {
+      switchEpisodeRelative(1);
+    } else if (c.cmd === 'seek') {
+      if (state.msePlayer && p.meta) state.msePlayer.seek(clampSec((Number(c.positionMs) || 0) / 1000));
+    } else if (c.cmd === 'seekBy') {
+      if (state.msePlayer && p.meta) state.msePlayer.seek(clampSec((Number(v.currentTime) || 0) + (Number(c.seconds) || 0)));
+    } else if (c.cmd === 'rate') {
+      setPlaybackRate(Number(c.rate) || 1, true);
+    }
+    wakePlayerControls(true);
+    setTimeout(() => pushMobileState(true), 60);
+    return true;
+  }
+
+  async function openMobileModal() {
+    if (!window.hongguo.mobile || !window.hongguo.mobile.open) {
+      showToast('当前版本不支持手机扫码看 / 遥控', 'info');
+      return;
+    }
+    let info = null;
+    try {
+      info = await window.hongguo.mobile.open();
+    } catch (err) {
+      showToast((err && err.message) || '局域网服务启动失败，请检查电脑防火墙设置', 'error');
+      return;
+    }
+    if (!info || !info.url) {
+      showToast('没有找到可用的局域网地址，请确认电脑已连接 Wi-Fi 或手机热点', 'error');
+      return;
+    }
+    state.mobileUrl = info.url;
+    let qrSvg = '';
+    try {
+      const qrFactory = (window as any).qrcode;
+      if (typeof qrFactory === 'function') {
+        const qr = qrFactory(0, 'M');
+        qr.addData(info.url);
+        qr.make();
+        qrSvg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true, alt: '手机遥控二维码' });
+      }
+    } catch (_) { qrSvg = ''; }
+    state.modalConfirm = null;
+    state.modalText = null;
+    state.modalFavSid = '';
+    const root = $('#modal-root');
+    if (!root) return;
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small mobile-qr-modal" role="dialog" aria-modal="true" aria-label="手机扫码看与遥控">
+        <div class="modal-head"><h2>手机扫码看 / 遥控</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body">
+          ${qrSvg ? `<div class="mobile-qr-box">${qrSvg}</div>` : '<div class="watch-qr-fail">二维码生成失败，可复制下方地址在手机浏览器打开</div>'}
+          <p class="confirm-text">手机连接同一 Wi-Fi 后扫码打开页面：能遥控电脑上的播放 / 暂停、切集、进度与倍速，也能直接观看电脑里已下载的 MP4。</p>
+          <div class="mobile-url-box"><code>${esc(info.url)}</code><button class="btn small ghost" type="button" data-action="mobile-copy">${ICON('link')}<span>复制</span></button></div>
+          <p class="mobile-qr-tip">局域网地址 ${esc(info.ip)}。每次打开都会生成新的随机链接；点「收起」后手机仍可用，点「关闭并断开」或退出客户端后链接立即失效。若手机打不开，请检查电脑防火墙是否放行该端口。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" type="button" data-action="mobile-close">关闭并断开</button>
+          <button class="btn primary" type="button" data-action="modal-close">收起，继续使用</button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+    pushMobileState(true);
+  }
+
+  /* ---------------- 按剧记忆 / 跳过片头尾 / 置顶小窗 / 媒体键 ---------------- */
+
+  const prefSaveTimers: any = {};
+
+  function saveSeriesPref(seriesId, patch) {
+    const sid = String(seriesId || '');
+    if (!sid) return;
+    const cur = (state.seriesPrefCache && state.seriesPrefCache[sid]) || {};
+    state.seriesPrefCache[sid] = { ...cur, ...patch };
+    if (!window.hongguo.prefs || !window.hongguo.prefs.setSeries) return;
+    clearTimeout(prefSaveTimers[sid]);
+    prefSaveTimers[sid] = setTimeout(() => {
+      delete prefSaveTimers[sid];
+      const latest = (state.seriesPrefCache && state.seriesPrefCache[sid]) || {};
+      const payload = {};
+      for (const k of ['rate', 'volume', 'skipIntro', 'skipOutro']) {
+        if (latest[k] !== undefined) payload[k] = latest[k];
+      }
+      window.hongguo.prefs.setSeries(sid, payload).catch(() => {});
+    }, 350);
+  }
+
+  async function loadSeriesPref(seriesId) {
+    const sid = String(seriesId || '');
+    if (!sid || !window.hongguo.prefs || !window.hongguo.prefs.getSeries) return null;
+    if (prefSaveTimers[sid]) return state.seriesPrefCache[sid] || null;
+    try {
+      const res = await window.hongguo.prefs.getSeries(sid);
+      if (!prefSaveTimers[sid]) state.seriesPrefCache[sid] = res || null;
+      return res || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function applyPlayerPrefs(p) {
+    if (!p || !p.series) return;
+    const s = state.settings || {};
+    const sid = String(p.series.series_id || '');
+    const cached = state.seriesPrefCache ? state.seriesPrefCache[sid] : null;
+    const pref = s.perSeriesMemory !== false && cached && typeof cached === 'object' ? cached : null;
+    const rate = Math.min(3, Math.max(0.5, Number(pref && pref.rate != null ? pref.rate : s.playbackRate) || 1));
+    if (els.video) els.video.playbackRate = rate;
+    p.rate = rate;
+    p.playbackRate = rate;
+    updateSpeedUI(rate);
+    const vol = Math.min(1, Math.max(0, Number(pref && pref.volume != null ? pref.volume : s.volume) || 0));
+    if (els.video) {
+      els.video.volume = vol;
+      els.video.muted = false;
+    }
+    p.volume = vol;
+    const intro = pref && pref.skipIntro !== undefined ? pref.skipIntro : s.skipIntroSec;
+    const outro = pref && pref.skipOutro !== undefined ? pref.skipOutro : s.skipOutroSec;
+    p.skipIntro = Math.max(0, Math.min(180, Math.round(Number(intro) || 0)));
+    p.skipOutro = Math.max(0, Math.min(180, Math.round(Number(outro) || 0)));
+    syncSpeedSkipInputs();
+  }
+
+  function saveSkipPrefs(p, patch) {
+    if (!p || !p.series) return;
+    const sid = String(p.series.series_id || '');
+    if (state.settings.perSeriesMemory !== false && sid) {
+      saveSeriesPref(sid, patch);
+      return;
+    }
+    const glob: any = {};
+    if (patch.skipIntro !== undefined) { state.settings.skipIntroSec = patch.skipIntro; glob.skipIntroSec = patch.skipIntro; }
+    if (patch.skipOutro !== undefined) { state.settings.skipOutroSec = patch.skipOutro; glob.skipOutroSec = patch.skipOutro; }
+    if (Object.keys(glob).length) window.hongguo.settings.set(glob).catch(() => {});
+  }
+
+  function syncSpeedSkipInputs() {
+    const p = state.player;
+    const si = $('#player-skip-intro');
+    const so = $('#player-skip-outro');
+    if (si && document.activeElement !== si) si.value = String(p ? Math.max(0, Math.round(Number(p.skipIntro) || 0)) : 0);
+    if (so && document.activeElement !== so) so.value = String(p ? Math.max(0, Math.round(Number(p.skipOutro) || 0)) : 0);
+  }
+
+  function maybeSkipPlayerSegment() {
+    const p = state.player;
+    const v = els.video;
+    if (!p || !v || state.page !== 'player' || watchIsGuestControlled()) return false;
+    const dur = (p.meta && p.meta.duration) || v.duration || 0;
+    if (dur <= 0) return false;
+    const t = Number(v.currentTime) || 0;
+    if (!p.skipIntroDone) {
+      const intro = Math.max(0, Number(p.skipIntro) || 0);
+      if (intro <= 0 || intro > dur - 5) p.skipIntroDone = true;
+      else if (t >= intro) p.skipIntroDone = true;
+      else if (t >= 0.35) {
+        p.skipIntroDone = true;
+        try { v.currentTime = intro; } catch (_) { return false; }
+        showToast(`已跳过片头 ${intro} 秒`, 'info');
+        wakePlayerControls(true);
+        return true;
+      }
+    }
+    if (!p.skipOutroDone) {
+      const outro = Math.max(0, Number(p.skipOutro) || 0);
+      if (outro <= 0 || outro > dur - 5) p.skipOutroDone = true;
+      else if (dur - t <= outro && dur - t > 0.2) {
+        p.skipOutroDone = true;
+        const next = p.index + 1;
+        const freeCount = freeCountFor(p.series, p.episodes);
+        if (state.settings.autoNext !== false && next < p.episodes.length && p.episodes[next].item_id && next + 1 <= freeCount) {
+          showToast(`已跳过片尾，播放第 ${next + 1} 集`, 'info');
+          switchEpisode(next, { startTime: 0, autoplay: true });
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function syncMediaKeys(active) {
+    const want = !!active && state.settings.mediaKeys !== false;
+    try {
+      if (window.hongguo.media && window.hongguo.media.setKeys) window.hongguo.media.setKeys(want).catch(() => {});
+    } catch (_) {}
+  }
+
+  async function toggleMiniWindow(force) {
+    if (!state.player || state.page !== 'player') return;
+    const want = force === undefined ? !state.miniWindow : !!force;
+    if (!!state.miniWindow === want) return;
+    if (want) {
+      try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (_) {}
+    }
+    try {
+      const res = await window.hongguo.win.setMini(want);
+      if (res === false && want) {
+        showToast('小窗切换失败，请稍后重试', 'error');
+        return;
+      }
+      state.miniWindow = want;
+      document.body.classList.toggle('player-mini', want);
+      const btn = $('#btn-mini');
+      if (btn) btn.classList.toggle('active', want);
+      const rail = $('#player-rail [data-action="player-mini"]');
+      if (rail) rail.classList.toggle('active', want);
+      wakePlayerControls(true);
+    } catch (err) {
+      showToast((err && err.message) || '小窗切换失败', 'error');
+    }
+  }
+
   let speedSaveTimer = null;
   function updateSpeedUI(rate) {
     const r = Math.min(3, Math.max(0.5, Number(rate) || 1));
@@ -4476,14 +4967,23 @@
     }
     const r = Math.min(3, Math.max(0.5, Math.round((Number(rate) || 1) * 100) / 100));
     if (els.video) els.video.playbackRate = r;
-    state.settings.playbackRate = r;
-    state.player && (state.player.playbackRate = r);
+    const p = state.player;
+    if (p) {
+      p.rate = r;
+      p.playbackRate = r;
+    }
+    const perSeries = !!(persist && state.settings.perSeriesMemory !== false && p && p.series && p.series.series_id);
+    if (!perSeries) state.settings.playbackRate = r;
     updateSpeedUI(r);
     if (persist) {
-      clearTimeout(speedSaveTimer);
-      speedSaveTimer = setTimeout(() => {
-        window.hongguo.settings.set({ playbackRate: r }).catch(() => {});
-      }, 250);
+      if (perSeries) {
+        saveSeriesPref(String(p.series.series_id), { rate: r });
+      } else {
+        clearTimeout(speedSaveTimer);
+        speedSaveTimer = setTimeout(() => {
+          window.hongguo.settings.set({ playbackRate: r }).catch(() => {});
+        }, 250);
+      }
       if (watchIsHostInPlayer()) watchScheduleHostPush(140);
     }
   }
@@ -4494,6 +4994,7 @@
     if (!btn || !pop) return;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (pop.classList.contains('hidden')) syncSpeedSkipInputs();
       pop.classList.toggle('hidden');
     });
     const range = $('#speed-range');
@@ -4504,14 +5005,43 @@
       range.addEventListener('input', () => apply(range.value));
       range.addEventListener('change', () => apply(range.value));
     }
-    if (minus) minus.addEventListener('click', () => apply((Number(state.settings.playbackRate) || 1) - 0.01));
-    if (plus) plus.addEventListener('click', () => apply((Number(state.settings.playbackRate) || 1) + 0.01));
+    const curRate = () => Number((state.player && state.player.rate) || state.settings.playbackRate) || 1;
+    if (minus) minus.addEventListener('click', () => apply(curRate() - 0.01));
+    if (plus) plus.addEventListener('click', () => apply(curRate() + 0.01));
     $$('.speed-presets button').forEach((b) => {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         apply(Number(b.dataset.speed));
       });
     });
+    const bindSkipInput = (id, key) => {
+      const input = $(id);
+      if (!input) return;
+      input.addEventListener('click', (e) => e.stopPropagation());
+      input.addEventListener('change', () => {
+        const v = Math.max(0, Math.min(180, Math.round(Number(input.value) || 0)));
+        input.value = String(v);
+        const p = state.player;
+        if (!p) return;
+        if (key === 'skipIntro') {
+          p.skipIntro = v;
+          p.skipIntroDone = v <= 0 || !(els.video && (Number(els.video.currentTime) || 0) < v);
+        } else {
+          p.skipOutro = v;
+          p.skipOutroDone = v <= 0;
+        }
+        saveSkipPrefs(p, key === 'skipIntro' ? { skipIntro: v } : { skipOutro: v });
+        showToast(
+          v > 0
+            ? (key === 'skipIntro' ? `已设置跳过片头 ${v} 秒` : `已设置跳过片尾 ${v} 秒`)
+            : (key === 'skipIntro' ? '已关闭跳过片头' : '已关闭跳过片尾'),
+          'info'
+        );
+      });
+    };
+    bindSkipInput('#player-skip-intro', 'skipIntro');
+    bindSkipInput('#player-skip-outro', 'skipOutro');
+    syncSpeedSkipInputs();
     pop.addEventListener('click', (e) => e.stopPropagation());
     document.addEventListener('click', () => pop.classList.add('hidden'));
     updateSpeedUI(state.settings.playbackRate || 1);
@@ -4606,6 +5136,7 @@
 
     const v = els.video;
     v.addEventListener('timeupdate', () => {
+      if (maybeSkipPlayerSegment()) return;
       updatePlayerProgressUI();
       saveHistoryProgress(false);
       const now = performance.now();
@@ -4787,6 +5318,28 @@
       });
     }
     $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
+    const miniBtn = $('#btn-mini');
+    if (miniBtn) miniBtn.addEventListener('click', () => toggleMiniWindow());
+    const mobileBtn = $('#btn-mobile');
+    if (mobileBtn) mobileBtn.addEventListener('click', () => openMobileModal());
+    try {
+      if (window.hongguo.mobile && window.hongguo.mobile.onCommand) {
+        window.hongguo.mobile.onCommand((cmd) => handleMobileCommand(cmd));
+      }
+    } catch (_) {}
+    try {
+      if (window.hongguo.media && window.hongguo.media.onKey) {
+        window.hongguo.media.onKey((key) => {
+          if (state.page !== 'player' || !state.player) return;
+          wakePlayerControls(true);
+          if (key === 'playpause') {
+            if (watchIsGuestControlled()) { watchGuestDeny(); return; }
+            if (state.msePlayer) state.msePlayer.toggle();
+          } else if (key === 'next') switchEpisodeRelative(1);
+          else if (key === 'prev') switchEpisodeRelative(-1);
+        });
+      }
+    } catch (_) {}
     $('#player-back').addEventListener('click', goBack);
     const playerInfoEl = $('#player-info');
     if (playerInfoEl) {
@@ -4824,6 +5377,10 @@
         } else if (action === 'player-playpause') {
           if (watchIsGuestControlled()) watchGuestDeny();
           else if (state.msePlayer && p.meta) state.msePlayer.toggle();
+        } else if (action === 'player-mobile') {
+          await openMobileModal();
+        } else if (action === 'player-mini') {
+          await toggleMiniWindow();
         } else if (action === 'player-fullscreen') {
           await toggleFullscreen();
         }
@@ -4900,12 +5457,13 @@
     // 侧栏选集 / 评论点击
     els.psContent.addEventListener('click', (e) => {
       const btn = e.target.closest(
-        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-comments-scope"], [data-action="player-comment-send"], [data-action="player-episodes-refresh"], [data-action="player-open-detail"], [data-action="watch-chat-send-side"], [data-action="watch-leave-room"], [data-action="watch-copy-code"], [data-action="watch-kick"]'
+        '[data-action="player-ep"], [data-action="player-range"], [data-action="player-batch-download"], [data-action="player-comments-more"], [data-action="player-comments-retry"], [data-action="player-comments-scope"], [data-action="player-comment-send"], [data-action="player-episodes-refresh"], [data-action="player-open-detail"], [data-action="watch-chat-send-side"], [data-action="watch-leave-room"], [data-action="watch-copy-code"], [data-action="watch-invite-qr"], [data-action="watch-kick"]'
       );
       if (!btn || !state.player) return;
       const p = state.player;
       const watchSideAction = btn.dataset.action || '';
       if (watchSideAction === 'watch-chat-send-side') { watchChatSendFrom('side'); return; }
+      if (watchSideAction === 'watch-invite-qr') { openWatchInviteQr(); return; }
       if (watchSideAction === 'watch-copy-code') { copyText(state.watch.code, '房间码已复制'); return; }
       if (watchSideAction === 'watch-kick') { watchKickMember(btn.dataset.memberId); return; }
       if (watchSideAction === 'watch-leave-room') {
@@ -4925,6 +5483,10 @@
       }
       if (btn.dataset.action === 'player-episodes-refresh') {
         refreshPlayerEpisodes();
+        return;
+      }
+      if (btn.dataset.action === 'player-batch-download') {
+        openBatchDownloadDialog();
         return;
       }
       if (btn.dataset.action === 'player-open-detail') {
@@ -5065,11 +5627,17 @@
     syncDanmakuBox();
     requestAnimationFrame(syncDanmakuBox);
     els.selDef.value = p.definition;
-    const savedRate = Math.min(3, Math.max(0.5, Number(state.settings.playbackRate) || 1));
-    setPlaybackRate(savedRate, false);
+    applyPlayerPrefs(p);
+    const enterSid = String((p.series && p.series.series_id) || '');
+    if (enterSid && window.hongguo.prefs && window.hongguo.prefs.getSeries) {
+      loadSeriesPref(enterSid).then(() => {
+        if (state.player === p && state.page === 'player') {
+          applyPlayerPrefs(p);
+          updateVolumeUI();
+        }
+      });
+    }
     state.lastWatchTick = performance.now();
-    els.video.volume = Number(state.settings.volume);
-    els.video.muted = false;
     updateVolumeUI();
     updatePlayIcon();
     applyDanmakuVisibility();
@@ -5081,6 +5649,8 @@
     loadPlayerCast(p);
     startCurrentLoad();
     syncPlayerWatchUI();
+    syncMediaKeys(true);
+    pushMobileState(true);
     wakePlayerControls(true);
   }
 
@@ -5253,6 +5823,9 @@
     const token = ++p.loadToken;
     watchOnHostMediaReload();
     p.meta = null;
+    // 从开头播放才跳片头；中途续播不跳
+    p.skipIntroDone = !(Number(p.skipIntro) > 0) || Number(p.startTime) > 1;
+    p.skipOutroDone = !(Number(p.skipOutro) > 0);
     state.danmakuLayer.clear();
     state.danmakuLayer.setItems([]);
     els.progressPlayed.style.width = '0%';
@@ -5393,6 +5966,13 @@
   function saveVolumeSetting(val) {
     if (volumeSaveTimer) clearTimeout(volumeSaveTimer);
     volumeSaveTimer = setTimeout(() => {
+      const p = state.player;
+      const sid = p && p.series ? String(p.series.series_id || '') : '';
+      if (state.settings.perSeriesMemory !== false && sid) {
+        if (p) p.volume = val;
+        saveSeriesPref(sid, { volume: val });
+        return;
+      }
       state.settings.volume = val;
       window.hongguo.settings.set({ volume: val }).catch(() => {});
     }, 400);
@@ -5423,6 +6003,7 @@
     } catch (_) {}
     if (dur > 0) els.progressBuffer.style.width = `${Math.min(100, (bufEnd / dur) * 100)}%`;
     els.playerTime.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
+    pushMobileState(false);
   }
 
   function handleVideoEnded() {
@@ -5745,7 +6326,8 @@
                 : ''
             }</div>`
           : '';
-      els.psContent.innerHTML = `${rangeTabs}<div class="side-ep-grid">${btns}</div>${limitNote}`;
+      const batchBar = `<div class="side-batch-row"><button class="btn small ghost" type="button" data-action="player-batch-download">${ICON('download-small')}<span>批量下载</span></button><span class="side-batch-hint">可选集数范围与清晰度</span></div>`;
+      els.psContent.innerHTML = `${batchBar}${rangeTabs}<div class="side-ep-grid">${btns}</div>${limitNote}`;
       const active = els.psContent.querySelector('.side-ep.active');
       if (active && p.sideOpen) {
         // 只滚动侧栏自身，禁止 scrollIntoView 连带滚动播放器容器造成黑边/画面偏移
@@ -5829,6 +6411,82 @@
     } else {
       state.danmakuLayer.clear();
     }
+  }
+
+  function openBatchDownloadDialog() {
+    const p = state.player;
+    if (!p || !p.series) return;
+    const eps = p.episodes || [];
+    const freeCount = freeCountFor(p.series, eps);
+    const playable = [];
+    for (let i = 0; i < eps.length; i++) {
+      if (eps[i] && eps[i].item_id && i + 1 <= freeCount) playable.push({ no: i + 1, item_id: eps[i].item_id });
+    }
+    if (!playable.length) {
+      showToast('当前没有可下载的集', 'info');
+      return;
+    }
+    const curNo = p.index + 1;
+    const startDefault = playable.some((x) => x.no === curNo) ? curNo : playable[0].no;
+    const endDefault = Math.min(playable[playable.length - 1].no, startDefault + 9);
+    const def = ['720p', '480p', '360p'].includes(p.definition) ? p.definition : '720p';
+    const opts = (cur) => playable.map((x) => `<option value="${x.no}" ${x.no === cur ? 'selected' : ''}>第 ${x.no} 集</option>`).join('');
+    const root = $('#modal-root');
+    if (!root) return;
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small" role="dialog" aria-modal="true" aria-label="批量下载">
+        <div class="modal-head"><h2>批量下载 · ${esc(p.series.name || '')}</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body">
+          <div class="batch-dl-row"><label for="batch-dl-start">起始集</label><select class="form-select" id="batch-dl-start">${opts(startDefault)}</select></div>
+          <div class="batch-dl-row"><label for="batch-dl-end">结束集</label><select class="form-select" id="batch-dl-end">${opts(endDefault)}</select></div>
+          <div class="batch-dl-row"><label for="batch-dl-def">清晰度</label><select class="form-select" id="batch-dl-def">
+            <option value="720p" ${def === '720p' ? 'selected' : ''}>720p 高清</option>
+            <option value="480p" ${def === '480p' ? 'selected' : ''}>480p 标清</option>
+            <option value="360p" ${def === '360p' ? 'selected' : ''}>360p 流畅</option>
+          </select></div>
+          <p class="confirm-text">共 ${playable.length} 集可下载${freeCount < eps.length ? `（前 ${freeCount} 集，其余受限）` : ''}。任务会逐个排队下载，可用速度在 设置 → 下载与存储 里限制。重复下载同一集不会重复入队。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" type="button" data-action="modal-close">取消</button>
+          <button class="btn primary" type="button" data-action="batch-dl-ok">${ICON('download')}<span>加入下载队列</span></button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+  }
+
+  async function enqueueBatchDownload(from, to, definition) {
+    const p = state.player;
+    if (!p || !p.series) return;
+    const eps = p.episodes || [];
+    const freeCount = freeCountFor(p.series, eps);
+    const def = ['720p', '480p', '360p'].includes(definition) ? definition : p.definition || '720p';
+    const s = Math.max(1, Math.min(eps.length, Math.min(from, to) || 1));
+    const e = Math.max(1, Math.min(eps.length, Math.max(from, to) || s));
+    let queued = 0, skipped = 0, failed = 0;
+    for (let i = s - 1; i <= e - 1; i++) {
+      const ep = eps[i];
+      if (!ep || !ep.item_id || i + 1 > freeCount) { skipped++; continue; }
+      try {
+        await window.hongguo.downloads.add({
+          seriesId: p.series.series_id,
+          seriesName: p.series.name,
+          cover: p.series.cover,
+          itemId: ep.item_id,
+          episodeNo: i + 1,
+          definition: def,
+          sessionId: state.feed ? state.feed.sessionId : '',
+          entryId: p.entry ? p.entry.entry_id : '',
+        });
+        queued++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    const parts = [`已加入下载队列 ${queued} 集`];
+    if (skipped) parts.push(`跳过 ${skipped} 集受限/不可下载`);
+    if (failed) parts.push(`失败 ${failed} 集`);
+    showToast(parts.join('，'), queued ? 'success' : 'info');
   }
 
   async function downloadCurrentEpisode() {
@@ -5939,6 +6597,12 @@
       }
       syncPlayerWatchUI();
     }
+    if (state.miniWindow) {
+      state.miniWindow = false;
+      document.body.classList.remove('player-mini');
+      try { window.hongguo.win.setMini(false).catch(() => {}); } catch (_) {}
+    }
+    syncMediaKeys(false);
     state.lastWatchTick = 0;
     flushWatchStats();
     if (state.playerTimer) {
@@ -5960,6 +6624,7 @@
     state.player = null;
     state.currentDetail = state.currentDetail || null;
     document.title = '红果短剧桌面版';
+    pushMobileState(true);
   }
 
 
@@ -6242,6 +6907,64 @@
     if (!selected && !C.picksLoading && !C.picks.length) watchEnsurePicks();
   }
 
+  const watchChatSaveTimers: any = {};
+
+  function persistWatchChat(roomId, msgs) {
+    const id = Number(roomId) || 0;
+    if (!id || !Array.isArray(msgs) || !msgs.length) return;
+    if (!window.hongguo.watch || !window.hongguo.watch.appendChat) return;
+    const pending = watchChatSaveTimers[id] || [];
+    const merged = pending.concat(msgs).slice(-120);
+    clearTimeout(watchChatSaveTimers[id + ':t']);
+    watchChatSaveTimers[id] = merged;
+    watchChatSaveTimers[id + ':t'] = setTimeout(() => {
+      const list = watchChatSaveTimers[id] || [];
+      delete watchChatSaveTimers[id];
+      delete watchChatSaveTimers[id + ':t'];
+      if (list.length) window.hongguo.watch.appendChat(id, list).catch(() => {});
+    }, 300);
+  }
+
+  function openWatchInviteQr() {
+    const W = state.watch;
+    if (!W.room || !W.inviteUrl) {
+      showToast('邀请链接还没准备好，请稍后再试', 'info');
+      return;
+    }
+    let qrSvg = '';
+    try {
+      const qrFactory = (window as any).qrcode;
+      if (typeof qrFactory === 'function') {
+        const qr = qrFactory(0, 'M');
+        qr.addData(W.inviteUrl);
+        qr.make();
+        qrSvg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true, alt: '邀请二维码' });
+      }
+    } catch (_) { qrSvg = ''; }
+    const root = $('#modal-root');
+    if (!root) return;
+    state.modalConfirm = null;
+    state.modalText = null;
+    state.modalFavSid = '';
+    const pwdLine = W.room.has_password ? (W.password ? `房间密码 <b>${esc(W.password)}</b>` : '已设置房间密码') : '无需密码';
+    root.innerHTML = `<div class="modal-mask" data-action="modal-mask">
+      <div class="modal small watch-qr-modal" role="dialog" aria-modal="true" aria-label="邀请二维码">
+        <div class="modal-head"><h2>邀请二维码</h2><button class="icon-btn" data-action="modal-close">${ICON('close')}</button></div>
+        <div class="modal-body">
+          ${qrSvg ? `<div class="watch-qr-box">${qrSvg}</div>` : '<div class="watch-qr-fail">二维码生成失败，请关闭后用「复制链接」分享</div>'}
+          <p class="confirm-text">手机相机或微信扫一扫，浏览器打开即可加入放映厅；房间码 <b>${esc(W.code)}</b> · ${pwdLine}</p>
+          <p class="confirm-text watch-qr-sub">${esc(W.room.title || W.room.series_name || '放映厅')}${W.room.host_name ? ` · 房主 ${esc(W.room.host_name)}` : ''}</p>
+          <p class="watch-qr-tip">刷新邀请链接后旧二维码立即失效，需要重新打开本窗口生成新二维码。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" type="button" data-action="watch-qr-copy">复制邀请链接</button>
+          <button class="btn primary" type="button" data-action="modal-close">关闭</button>
+        </div>
+      </div>
+    </div>`;
+    injectIcons(root);
+  }
+
   function watchInviteText() {
     const W = state.watch;
     const r = W.room || {};
@@ -6297,6 +7020,8 @@
             </div>
           </div>
           <div class="wl2-link-actions">
+            <button class="wl2-textbtn" type="button" data-action="watch-invite-qr">邀请二维码</button>
+            <span class="wl2-sep-dot">·</span>
             <button class="wl2-textbtn" type="button" data-action="watch-copy-invite-text">复制邀请文案</button>
             <span class="wl2-sep-dot">·</span>
             <button class="wl2-textbtn" type="button" data-action="watch-open-invite">在浏览器打开</button>
@@ -6361,7 +7086,8 @@
             <ul>
               <li>${isHost ? '开始放映后，播放、暂停、拖动进度、倍速和切换分集都会实时同步给成员。' : '房主开始放映后，进入放映厅即可自动打开同一部短剧并跟随房主进度。'}</li>
               <li>网页端打开邀请链接后在本地加载片源，只同步房主的播放、暂停、进度、倍速和选集；网络较慢时可以在网址后加 &quality=480p 或 &quality=360p。</li>
-              <li>桌面端成员的控制跟随房主，音量、全屏和弹幕开关由自己掌握。房主意外掉线时房间保留并冻结进度，重新打开客户端会自动恢复，房间 12 小时后过期。</li>
+              <li>桌面端成员的控制跟随房主，音量、全屏和弹幕开关由自己掌握。房主离开房间时，会自动把房主移交给最早加入的在线成员；房主意外掉线时房间保留并冻结进度，重新打开客户端会自动恢复，房间 12 小时后过期。</li>
+              <li>聊天消息会同步保存在本机，重进同一个房间或重启客户端后仍能看到之前的聊天记录。</li>
               <li>刷新邀请链接后旧链接立即失效；邀请链接已包含房间码，浏览器打开即可加入。</li>
             </ul>
           </details>
@@ -6473,16 +7199,19 @@
     const W = state.watch;
     if (!Array.isArray(list) || !list.length) return false;
     let added = false;
+    const fresh = [];
     for (const m of list) {
       if (!m || !m.id) continue;
       if (Number(m.id) > W.lastMessageId) W.lastMessageId = Number(m.id);
       if (W.messages.some((x) => Number(x.id) === Number(m.id))) continue;
       W.messages.push(m);
+      fresh.push(m);
       added = true;
     }
     if (!added) return false;
     W.messages.sort((a, b) => Number(a.id) - Number(b.id));
     if (W.messages.length > 300) W.messages = W.messages.slice(-300);
+    if (fresh.length && W.roomId) persistWatchChat(W.roomId, fresh);
     if (!silent) {
       if (state.page === 'watch' && W.room) watchUpdateChatDOM('lobby');
       if (state.page === 'player' && W.inPlayer && state.player && state.player.sideTab === 'room') watchUpdateChatDOM('side');
@@ -6507,6 +7236,16 @@
     W.members = (res.room && res.room.members) || [];
     W.messages = [];
     W.lastMessageId = 0;
+    const seedRoomId = W.roomId;
+    if (seedRoomId && window.hongguo.watch && window.hongguo.watch.getChat) {
+      window.hongguo.watch.getChat(seedRoomId).then((list) => {
+        if (state.watch !== W || W.roomId !== seedRoomId || !Array.isArray(list) || !list.length) return;
+        if (watchAppendMessages(list, { silent: true })) {
+          if (state.page === 'watch' && W.room) watchUpdateChatDOM('lobby');
+          if (state.page === 'player' && W.inPlayer && state.player && state.player.sideTab === 'room') watchUpdateChatDOM('side');
+        }
+      }).catch(() => {});
+    }
     W.inPlayer = false;
     W.notice = '';
     W.error = '';
@@ -6560,6 +7299,20 @@
       W.room = { ...prev, ...(res.room || {}), series: W.series || (res.room && res.room.series) || prev.series };
       if (res.room && Array.isArray(res.room.members)) W.members = res.room.members;
       watchAppendMessages(res.messages || []);
+      const nextRole = res.role === 'host' ? 'host' : 'guest';
+      if (W.room && nextRole !== W.role) {
+        const becameHost = nextRole === 'host';
+        W.role = nextRole;
+        showToast(becameHost ? '原房主已离开，你已接任新房主，可继续控制播放' : '房主已变更，播放控制由新房主掌握', becameHost ? 'success' : 'info');
+        if (state.page === 'watch') renderWatchLobby();
+        if (state.page === 'player' && state.player) {
+          syncPlayerWatchUI();
+          renderSidePanel();
+        }
+        watchSaveActiveRecord();
+      } else if (res.room && prev.host_name && res.room.host_name && prev.host_name !== res.room.host_name && state.page === 'watch') {
+        renderWatchLobby();
+      }
       // 网页端已改为本地加载片源，只同步房主操作；房主端不再处理旧版 WebRTC 推流信令，避免占用带宽推送画面。
       if (state.page === 'watch') watchUpdateLobbyDOM();
       if (state.page === 'player' && state.player) {
@@ -6969,6 +7722,10 @@
     }
     if (action === 'watch-copy-password') {
       if (W.password) await copyToClipboard(W.password, '房间密码已复制');
+      return true;
+    }
+    if (action === 'watch-invite-qr') {
+      openWatchInviteQr();
       return true;
     }
     if (action === 'watch-copy-invite') {
@@ -7971,6 +8728,7 @@
         </div>
         <div class="ps-room-head-actions">
           ${isHost ? `<span class="ps-room-peers" title="房间内网页端观众数"><span class="ms" aria-hidden="true">cast</span>${connectedPeers}</span>` : ''}
+          ${isHost ? `<button class="ps-room-qr" type="button" data-action="watch-invite-qr" title="邀请二维码">二维码</button>` : ''}
           <button class="ps-room-leave" type="button" data-action="watch-leave-room">${isHost ? '结束房间' : '离开房间'}</button>
         </div>
       </div>
@@ -8314,6 +9072,11 @@
     if ($('#set-autoupdate')) d.autoUpdate = chk('#set-autoupdate');
     if ($('#set-autodownload')) d.autoDownloadUpdate = chk('#set-autodownload');
     if ($('#set-update-channel')) d.updateChannel = val('#set-update-channel') || 'auto';
+    if ($('#set-skip-intro')) d.skipIntroSec = Math.max(0, Math.min(180, Math.round(Number(val('#set-skip-intro')) || 0)));
+    if ($('#set-skip-outro')) d.skipOutroSec = Math.max(0, Math.min(180, Math.round(Number(val('#set-skip-outro')) || 0)));
+    if ($('#set-per-series')) d.perSeriesMemory = chk('#set-per-series');
+    if ($('#set-media-keys')) d.mediaKeys = chk('#set-media-keys');
+    if ($('#set-download-limit')) d.downloadLimitKB = Math.max(0, Math.min(102400, Math.round(Number(val('#set-download-limit')) || 0)));
     state.settingsDraft = d;
     return d;
   }
@@ -8328,7 +9091,8 @@
       if (state.danmakuLayer && state.danmakuLayer.setConfig) {
         state.danmakuLayer.setConfig({ size: state.settings.danmakuSize, density: state.settings.danmakuDensity, opacity: state.settings.danmakuOpacity });
       }
-      if (state.player) setPlaybackRate(state.settings.playbackRate, false);
+      if (state.player) applyPlayerPrefs(state.player);
+      syncMediaKeys(state.page === 'player' && !!state.player);
       if (window.hongguo.update && window.hongguo.update.status) {
         window.hongguo.update.status().then((st) => applyUpdateStatus(st)).catch(() => {});
       }
@@ -8358,6 +9122,14 @@
         <label class="switch"><input type="checkbox" id="set-autonext" ${s.autoNext ? 'checked' : ''} /><span class="switch-track"></span></label></div>
       <div class="form-row"><div class="form-label"><span>预加载下一集</span><small>播放当前集时后台预取并解密下一集，切集更跟手</small></div>
         <label class="switch"><input type="checkbox" id="set-preload" ${s.preloadNext !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+      <div class="form-row"><div class="form-label"><span>跳过片头</span><small>从每集开头播放时自动跳到该秒数，0 为不跳过；播放页倍速面板里可按剧单独设置</small></div>
+        <div class="num-unit"><input class="form-input num-input" id="set-skip-intro" type="number" min="0" max="180" step="1" inputmode="numeric" value="${Math.max(0, Math.min(180, Math.round(Number(s.skipIntroSec) || 0)))}" /><span>秒</span></div></div>
+      <div class="form-row"><div class="form-label"><span>跳过片尾</span><small>剩最后几秒时直接播下一集（自动连播开启且下一集可播时生效），0 为不跳过</small></div>
+        <div class="num-unit"><input class="form-input num-input" id="set-skip-outro" type="number" min="0" max="180" step="1" inputmode="numeric" value="${Math.max(0, Math.min(180, Math.round(Number(s.skipOutroSec) || 0)))}" /><span>秒</span></div></div>
+      <div class="form-row"><div class="form-label"><span>按剧记忆倍速与音量</span><small>每部剧单独记住上次的倍速、音量和片头片尾跳过设置，不串到别的剧</small></div>
+        <label class="switch"><input type="checkbox" id="set-per-series" ${s.perSeriesMemory !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
+      <div class="form-row"><div class="form-label"><span>媒体键控制播放</span><small>播放时键盘或耳机上的播放/暂停、上一曲、下一曲控制当前剧集；离开播放器即释放</small></div>
+        <label class="switch"><input type="checkbox" id="set-media-keys" ${s.mediaKeys !== false ? 'checked' : ''} /><span class="switch-track"></span></label></div>
     </div>
     <div class="settings-info-card"><strong>独立视频工作线程</strong><p>取流、下载与解密运行在独立 utilityProcess 工作线程中，启动阶段即并行预取首条推荐与首集视频，不阻塞界面主线程。</p></div>`;
   }
@@ -8399,15 +9171,58 @@
     </div>`;
   }
 
+  function storageUsageHtml() {
+    const u = state.storageUsage;
+    if (!u) return '<div class="storage-usage-empty">正在统计各目录占用…</div>';
+    const rows = (u.items || []).map((it) => `<div class="storage-row">
+        <div class="storage-row-main"><b>${esc(it.label)}</b><small>${esc(it.desc || '')}</small></div>
+        <div class="storage-row-size">${it.bytes > 0 ? esc(fmtSize(it.bytes)) : '空'}</div>
+        ${it.cleanable && it.bytes > 0 ? `<button class="btn small ghost" type="button" data-action="storage-clean" data-target="${esc(it.key)}">${ICON('trash')}<span>清理</span></button>` : '<span class="storage-row-keep">保留</span>'}
+      </div>`).join('');
+    return `${rows}<div class="storage-total">合计占用 <b>${esc(fmtSize(u.total || 0))}</b>${u.activeDownloads ? ` · ${u.activeDownloads} 个下载任务进行中` : ''}</div>`;
+  }
+
+  async function refreshStorageUsage() {
+    if (!window.hongguo.storage || !window.hongguo.storage.usage) return;
+    let u = null;
+    try {
+      u = await window.hongguo.storage.usage();
+    } catch (_) {}
+    if (u) state.storageUsage = u;
+    const box = $('#storage-usage-box');
+    if (box) {
+      box.innerHTML = storageUsageHtml();
+      injectIcons(box);
+    }
+    const total = $('#storage-usage-total');
+    if (total && state.storageUsage) total.textContent = `合计 ${fmtSize(state.storageUsage.total || 0)}`;
+  }
+
   function settingsStorageHtml(s) {
     return `<div class="settings-card">
       <div class="settings-card-head"><h3>下载与本地存储</h3><p>所有数据保存在便携数据目录内，不会写入系统盘用户目录</p></div>
       <div class="form-row column"><div class="form-label"><span>ffmpeg 路径（可选）</span><small>下载合成时使用；留空会自动检测系统 ffmpeg，找不到则首次自动下载</small></div>
         <input class="form-input" id="set-ffmpeg" type="text" placeholder="例如 D:\\tools\\ffmpeg\\bin\\ffmpeg.exe" value="${esc(s.ffmpegPath || '')}" /></div>
+      <div class="form-row"><div class="form-label"><span>下载限速</span><small>每个下载任务的最大速度，0 表示不限速（单位 KB/s，例如 500 约等于 0.5 MB/s）</small></div>
+        <div class="num-unit"><input class="form-input num-input" id="set-download-limit" type="number" min="0" max="102400" step="50" inputmode="numeric" value="${Math.max(0, Math.round(Number(s.downloadLimitKB) || 0))}" /><span>KB/s</span></div></div>
       <div class="form-row"><div class="form-label"><span>数据目录</span><small>设置、观看记录、下载文件与缓存均保存在这里</small></div>
         <div class="path-box"><code>${esc(state.appInfo.dataDir || '')}</code><button class="btn small ghost" data-action="open-datadir">${ICON('folder')}<span>打开目录</span></button></div></div>
+      <div class="form-row column"><div class="form-label"><span>本地存储占用</span><small>统计各目录占用，可清理临时、缓存与断点文件；已下载的视频需手动删除</small></div>
+        <div class="storage-usage-block">
+          <div class="storage-usage-head"><span id="storage-usage-total">${state.storageUsage ? `合计 ${esc(fmtSize(state.storageUsage.total || 0))}` : '正在统计…'}</span><button class="btn small ghost" type="button" data-action="storage-refresh">${ICON('refresh')}<span>重新统计</span></button></div>
+          <div id="storage-usage-box">${storageUsageHtml()}</div>
+        </div></div>
     </div>
-    <div class="settings-info-card"><strong>更新临时目录策略</strong><p>更新包下载、校验和解压全部发生在程序自身目录下的 <code>.hg-update-tmp</code>，更新完成后由应用脚本自动清理，不在系统临时目录或数据目录残留压缩包与中间文件。</p></div>`;
+    <div class="settings-info-card"><strong>更新临时目录策略</strong><p>更新包下载、校验和解压全部发生在程序自身目录下的 <code>.hg-update-tmp</code>，更新完成后由应用脚本自动清理，不在系统临时目录或数据目录残留压缩包与中间文件。</p></div>
+    <div class="settings-card">
+      <div class="settings-card-head"><h3>数据备份与恢复</h3><p>把片单（含分组与备注）、观看记录、点赞、关注、观看统计和偏好设置导出为一个 JSON 文件，换电脑或重装前先备份一份</p></div>
+      <div class="form-row"><div class="form-label"><span>导出备份</span><small>自选保存位置，默认放在数据目录（不写系统盘）</small></div>
+        <button class="btn ghost small" type="button" data-action="data-backup-export">${ICON('arrowup')}<span>导出 JSON</span></button></div>
+      <div class="form-row"><div class="form-label"><span>导入备份（合并）</span><small>保留现有数据，相同条目以备份为准，其余不删</small></div>
+        <button class="btn ghost small" type="button" data-action="data-backup-import" data-mode="merge">${ICON('arrowdown')}<span>导入并合并</span></button></div>
+      <div class="form-row"><div class="form-label"><span>导入备份（覆盖）</span><small>用备份内容替换当前片单、记录、统计与偏好设置</small></div>
+        <button class="btn ghost small" type="button" data-action="data-backup-import" data-mode="replace">${ICON('refresh')}<span>覆盖导入</span></button></div>
+    </div>`;
   }
 
   function settingsStartupHtml(s) {
@@ -8694,6 +9509,7 @@
       });
     }
     if (sec === 'update') setTimeout(() => refreshUpdateBlock(), 0);
+    if (sec === 'storage') setTimeout(() => refreshStorageUsage(), 0);
     els.view.scrollTop = 0;
   }
 
@@ -8903,10 +9719,39 @@
     }
   }
 
+  function applyFollowState(res) {
+    if (!res || typeof res !== 'object') return;
+    state.follow = {
+      notices: Array.isArray(res.notices) ? res.notices : [],
+      unread: Number(res.unread) || 0,
+      lastCheckAt: Number(res.lastCheckAt) || 0,
+    };
+    updateBellUI();
+    if (state.notificationOpen) renderNotificationPanel();
+  }
+
+  async function refreshFollowNotices(force) {
+    if (!window.hongguo || !window.hongguo.follow) return;
+    try {
+      applyFollowState(await window.hongguo.follow.check(force ? { force: true } : {}));
+    } catch (_) {}
+  }
+
+  function followNoticeItemHtml(n) {
+    const when = new Date(Number(n.createdAt) || 0);
+    const p2 = (x) => String(x).padStart(2, '0');
+    const time = `${when.getMonth() + 1}-${p2(when.getDate())} ${p2(when.getHours())}:${p2(when.getMinutes())}`;
+    return `<div class="notif-item ${n.read ? '' : 'unread'}" role="button" tabindex="0" data-action="follow-open" data-id="${esc(String(n.id))}" aria-label="查看追更提醒：${esc(n.title || '片单更新')}">
+      <div class="notif-item-head"><span class="notif-type follow">片单更新</span><strong>${esc(n.title || '片单更新')}</strong>${n.read ? '' : '<i class="notif-dot"></i>'}</div>
+      <div class="notif-item-body">${esc(n.body || '')}</div>
+      <div class="notif-item-foot"><span>${esc(time)}</span><span class="notif-reply-flag">追更提醒</span></div>
+    </div>`;
+  }
+
   function updateBellUI() {
     const badge = $('#notif-badge');
     const btn = $('#notif-btn');
-    const n = Number(state.site.unread) || 0;
+    const n = (Number(state.site.unread) || 0) + (Number(state.follow && state.follow.unread) || 0);
     if (badge) {
       badge.textContent = n > 99 ? '99+' : String(n);
       badge.classList.toggle('hidden', n <= 0);
@@ -8918,11 +9763,13 @@
     const root = $('#modal-root');
     if (state.notificationOpen && root && root.querySelector('.notif-panel')) {
       if (window.hongguo.site) refreshSiteNotifications(false);
+      refreshFollowNotices(false);
       return;
     }
     state.notificationOpen = true;
     renderNotificationPanel();
     if (window.hongguo.site) refreshSiteNotifications(false);
+    refreshFollowNotices(false);
   }
 
   function notifItemHtml(n) {
@@ -8938,8 +9785,11 @@
     const root = $('#modal-root');
     if (!root || !state.notificationOpen) return;
     const items = Array.isArray(state.site.items) ? state.site.items : [];
-    const listHtml = items.length ? items.map(notifItemHtml).join('') : '<div class="notif-empty">暂时没有通知</div>';
-    const unread = Number(state.site.unread) || 0;
+    const localItems = state.follow && Array.isArray(state.follow.notices) ? state.follow.notices : [];
+    const listHtml = localItems.length || items.length
+      ? localItems.map(followNoticeItemHtml).join('') + items.map(notifItemHtml).join('')
+      : '<div class="notif-empty">暂时没有通知</div>';
+    const unread = (Number(state.site.unread) || 0) + (Number(state.follow && state.follow.unread) || 0);
     const devText = `设备 ${esc((state.site.deviceId || '').slice(0, 14))}…`;
     const existing = root.querySelector('.notif-panel');
     if (existing) {
@@ -9068,8 +9918,21 @@
       try {
         const data = await window.hongguo.site.markRead(0);
         if (data) applySiteUpdate(data); else await refreshSiteNotifications(true);
-        showToast('已全部标记为已读', 'success');
       } catch (e) { showToast(e.message, 'error'); }
+      try {
+        if (window.hongguo.follow) applyFollowState(await window.hongguo.follow.markRead(0));
+      } catch (_) {}
+      showToast('已全部标记为已读', 'success');
+      return true;
+    }
+    if (action === 'follow-open') {
+      const id = el.dataset.id;
+      const n = ((state.follow && state.follow.notices) || []).find((x) => String(x.id) === String(id));
+      closeNotificationPanel();
+      if (window.hongguo.follow) {
+        window.hongguo.follow.markRead(id).then((res) => applyFollowState(res)).catch(() => {});
+      }
+      if (n && n.seriesId) navigate('detail', { seriesId: n.seriesId });
       return true;
     }
     if (action === 'notif-open') {
@@ -9101,6 +9964,8 @@
     if (!state.notificationOpen) $('#modal-root').innerHTML = '';
     state.notificationOpen = false;
     state.modalConfirm = null;
+    state.modalText = null;
+    state.modalFavSid = '';
   }
 
   function confirmDialog({ title, text, confirmText = '确定', danger = false, onConfirm }) {
@@ -9119,7 +9984,7 @@
     injectIcons(root);
   }
 
-  async function handleSettingsUtilityAction(action) {
+  async function handleSettingsUtilityAction(action, el: any = null) {
     if (action === 'settings-save') { await saveSettingsPage(); return true; }
     if (action === 'update-check') {
       try {
@@ -9172,6 +10037,77 @@
     }
     if (action === 'open-datadir') {
       try { await window.hongguo.app.openDataDir(); } catch (err) { showToast(err.message, 'error'); }
+      return true;
+    }
+    if (action === 'storage-refresh') {
+      await refreshStorageUsage();
+      return true;
+    }
+    if (action === 'storage-clean') {
+      const target = el && el.dataset ? String(el.dataset.target || '') : '';
+      const label = { tmp: '下载临时与断点文件', stream: '视频流缓存', episodes: '分集数据缓存', watchH264: '放映厅转码成品' }[target] || '该目录';
+      const extra = target === 'tmp'
+        ? '失败任务已保存的断点进度也会一起清除，之后重试需要从该集开头重新下载。'
+        : target === 'stream'
+          ? '正在播放或下载时清理可能失败，建议空闲时操作。'
+          : '清理后需要时会自动重新生成。';
+      confirmDialog({
+        title: '清理存储',
+        text: `将清除「${label}」。${extra}`,
+        confirmText: '清理',
+        danger: true,
+        onConfirm: async () => {
+          try {
+            const res = await window.hongguo.storage.clean(target);
+            state.storageUsage = res.usage || state.storageUsage;
+            closeModal();
+            const box = $('#storage-usage-box');
+            if (box) {
+              box.innerHTML = storageUsageHtml();
+              injectIcons(box);
+            }
+            const total = $('#storage-usage-total');
+            if (total && state.storageUsage) total.textContent = `合计 ${fmtSize(state.storageUsage.total || 0)}`;
+            showToast(res.freed > 0 ? `已释放 ${fmtSize(res.freed)}` : '已清理（没有可释放的文件）', 'success');
+          } catch (err) {
+            closeModal();
+            showToast((err && err.message) || '清理失败，请稍后重试', 'error');
+          }
+        },
+      });
+      return true;
+    }
+    if (action === 'data-backup-export') {
+      try {
+        const res = await window.hongguo.data.exportBackup();
+        if (res && res.ok) showToast(`已导出备份：片单 ${res.counts.favorites} 部、记录 ${res.counts.history} 条、点赞 ${res.counts.likes} 条、关注 ${res.counts.follows} 位`, 'success');
+      } catch (err) {
+        showToast('导出失败：' + ((err && err.message) || '请稍后重试'), 'error');
+      }
+      return true;
+    }
+    if (action === 'data-backup-import') {
+      const mode = el && el.dataset && el.dataset.mode === 'replace' ? 'replace' : 'merge';
+      confirmDialog({
+        title: mode === 'replace' ? '覆盖导入备份' : '导入并合并备份',
+        text: mode === 'replace'
+          ? '将用备份文件里的内容替换当前的片单（含分组与备注）、观看记录、点赞、关注、统计和偏好设置。下载记录按备份补全，已下载的文件不会被删除。是否继续？'
+          : '将把备份里的片单、观看记录、点赞、关注与统计合并到当前数据：相同条目以备份为准，其余保留。是否继续？',
+        confirmText: mode === 'replace' ? '选择备份并覆盖' : '选择备份并导入',
+        danger: mode === 'replace',
+        onConfirm: async () => {
+          try {
+            const res = await window.hongguo.data.importBackup(mode);
+            closeModal();
+            if (!res || !res.ok) return;
+            showToast(`导入完成：片单 ${res.counts.favorites} 部、记录 ${res.counts.history} 条，正在刷新…`, 'success');
+            setTimeout(() => { try { location.reload(); } catch (_) {} }, 900);
+          } catch (err) {
+            closeModal();
+            showToast('导入失败：' + ((err && err.message) || '备份文件无法读取'), 'error');
+          }
+        },
+      });
       return true;
     }
     return false;
@@ -9417,6 +10353,11 @@
     // 视图内的事件代理
     // 多人影院页面输入、选择与回车事件
     els.view.addEventListener('input', (e) => {
+      if (state.page === 'favorites' && e.target && e.target.id === 'fav-search-input') {
+        favViewState().query = String(e.target.value || '');
+        applyFavFilterDom();
+        return;
+      }
       if (state.page !== 'watch' || state.watch.room) return;
       const t = e.target;
       if (!t || !t.id) return;
@@ -9433,6 +10374,11 @@
       else if (t.id === 'watch-join-name') J.name = v;
     });
     els.view.addEventListener('change', (e) => {
+      if (state.page === 'favorites' && e.target && e.target.id === 'fav-sort-select') {
+        favViewState().sort = ['name', 'folder'].includes(e.target.value) ? e.target.value : 'recent';
+        renderFavorites();
+        return;
+      }
       if (state.page !== 'watch' || state.watch.room) return;
       const t = e.target;
       if (!t || !t.id) return;
@@ -9541,7 +10487,7 @@
         return;
       }
       if (action === 'open-notifications') { openNotificationPanel(); return; }
-      if (await handleSettingsUtilityAction(action)) return;
+      if (await handleSettingsUtilityAction(action, el)) return;
       if (action === 'retry') {
         renderPage();
       } else if (action === 'open-creator') {
@@ -9733,6 +10679,11 @@
       } else if (action === 'cat-next') {
         state.catPage++;
         renderCategory();
+      } else if (action === 'search-hist-clear') {
+        clearSearchHistory();
+        if (state.page === 'search' && !String((state.params && state.params.query) || '').trim()) renderSearchLanding();
+        else if (els.searchInput && document.activeElement === els.searchInput) renderSearchDropdown();
+        showToast('已清空搜索历史', 'info');
       } else if (action === 'search-word') {
         submitGlobalSearch(el.dataset.word);
       } else if (action === 'search-prev') {
@@ -9797,6 +10748,73 @@
             showToast('观看记录已清空', 'success');
           },
         });
+      } else if (action === 'fav-folder') {
+        favViewState().folder = el.dataset.folder || 'all';
+        renderFavorites();
+      } else if (action === 'fav-filter-reset') {
+        state.favView = { folder: 'all', query: '', sort: 'recent' };
+        renderFavorites();
+      } else if (action === 'fav-note-edit') {
+        e.stopPropagation();
+        const sid = String(el.dataset.seriesId || '');
+        const f = (state.favorites || []).find((x) => String(x.series_id) === sid);
+        if (!f) return;
+        openTextDialog({
+          title: '片单备注',
+          label: `给《${f.series_name || '这部短剧'}》写一句备注，留空保存可清除备注`,
+          value: f.note || '',
+          placeholder: '例如：等更新完一起看 / 第 12 集高能',
+          maxlength: 200,
+          confirmText: '保存备注',
+          onOk: async (val) => {
+            await setFavMeta(sid, { note: val });
+            showToast(val ? '备注已保存' : '备注已清除', 'success');
+          },
+        });
+      } else if (action === 'fav-folder-pick') {
+        e.stopPropagation();
+        openFolderDialog(String(el.dataset.seriesId || ''));
+      } else if (action === 'fav-folder-rename') {
+        const from = String(el.dataset.folder || '');
+        if (!from) return;
+        openTextDialog({
+          title: '重命名分组',
+          label: `把分组「${from}」改名为（留空则并回未分组）`,
+          value: from,
+          maxlength: 30,
+          confirmText: '保存',
+          onOk: async (val) => {
+            const to = String(val || '').trim();
+            if (to === '__none') { showToast('这个名称不可用，请换一个', 'info'); return; }
+            try {
+              state.favorites = await window.hongguo.favorites.renameFolder(from, to);
+              if (favViewState().folder === from) favViewState().folder = to || 'all';
+              if (state.page === 'favorites') renderFavorites();
+              showToast(to ? `已改名为「${to}」` : '已并回未分组', 'success');
+            } catch (err) {
+              showToast((err && err.message) || '重命名失败，请稍后重试', 'error');
+            }
+          },
+        });
+      } else if (action === 'fav-folder-delete') {
+        const from = String(el.dataset.folder || '');
+        if (!from) return;
+        confirmDialog({
+          title: '删除分组',
+          text: `删除分组「${from}」后，组内的剧会回到「未分组」，收藏本身不受影响。`,
+          confirmText: '删除分组',
+          danger: true,
+          onConfirm: async () => {
+            try {
+              state.favorites = await window.hongguo.favorites.renameFolder(from, '');
+              if (favViewState().folder === from) favViewState().folder = 'all';
+              if (state.page === 'favorites') renderFavorites();
+              showToast('分组已删除，组内短剧已回到未分组', 'success');
+            } catch (err) {
+              showToast((err && err.message) || '删除分组失败，请稍后重试', 'error');
+            }
+          },
+        });
       } else if (action === 'favorites-tab') {
         const tab = el.dataset.tab;
         if (['account-favorites', 'account-likes', 'local', 'local-likes'].includes(tab)) {
@@ -9817,6 +10835,12 @@
       } else if (action === 'dl-open-file') {
         try {
           await window.hongguo.downloads.openFile(el.dataset.id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'dl-open-dir') {
+        try {
+          await window.hongguo.downloads.openDir();
         } catch (err) {
           showToast(err.message, 'error');
         }
@@ -9928,6 +10952,59 @@
       }
       if (action === 'login-send-code') return loginSendCode();
       if (action === 'login-submit') return loginSubmit();
+      if (action === 'modal-text-ok') {
+        const input = $('#modal-text-input');
+        const val = input ? String(input.value || '').trim() : '';
+        const fn = state.modalText;
+        state.modalText = null;
+        closeModal();
+        if (typeof fn === 'function') {
+          try { await fn(val); } catch (err) { showToast((err && err.message) || '保存失败', 'error'); }
+        }
+        return;
+      }
+      if (action === 'mobile-copy') {
+        const ok = await copyText(state.mobileUrl || '');
+        showToast(ok ? '手机访问地址已复制' : '复制失败，请手动复制', ok ? 'success' : 'error');
+        return;
+      }
+      if (action === 'mobile-close') {
+        state.mobileUrl = '';
+        try { await window.hongguo.mobile.close(); } catch (_) {}
+        closeModal();
+        showToast('已关闭手机扫码看 / 遥控，原链接已失效', 'info');
+        return;
+      }
+      if (action === 'watch-qr-copy') {
+        const ok = await copyText(state.watch.inviteUrl || '');
+        showToast(ok ? '邀请链接已复制' : '复制失败，请手动复制', ok ? 'success' : 'error');
+        return;
+      }
+      if (action === 'batch-dl-ok') {
+        const sEl = $('#batch-dl-start');
+        const eEl = $('#batch-dl-end');
+        const dEl = $('#batch-dl-def');
+        const from = Number((sEl && sEl.value) || 0);
+        const to = Number((eEl && eEl.value) || 0);
+        const def = String((dEl && dEl.value) || '720p');
+        closeModal();
+        await enqueueBatchDownload(from, to, def);
+        return;
+      }
+      if (action === 'fav-folder-set' || action === 'fav-folder-new-ok') {
+        const sid = state.modalFavSid;
+        const newInput = $('#fav-new-folder-input');
+        let folder = action === 'fav-folder-set' ? String(el.dataset.folder || '') : String((newInput && newInput.value) || '').trim().slice(0, 30);
+        if (action === 'fav-folder-new-ok' && !folder) { showToast('请先输入分组名', 'info'); return; }
+        if (folder === '__none') folder = '';
+        closeModal();
+        if (sid) {
+          await setFavMeta(sid, { folder });
+          const saved = (state.favorites || []).find((x) => String(x.series_id) === String(sid));
+          if (state.page === 'favorites' && saved) showToast(saved.folder ? `已移到「${saved.folder}」` : '已设为未分组', 'success');
+        }
+        return;
+      }
       if (action === 'update-check' || action === 'update-download' || action === 'update-apply' || action === 'open-datadir' || action === 'site-repair') { await handleSettingsUtilityAction(action); return; }
       if (action === 'modal-confirm') {
         const fn = state.modalConfirm;
@@ -9967,6 +11044,17 @@
     });
 
     $('#modal-root').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target && (e.target.id === 'modal-text-input' || e.target.id === 'fav-new-folder-input')) {
+        e.preventDefault();
+        const btn = $('#modal-root').querySelector(e.target.id === 'modal-text-input' ? '[data-action="modal-text-ok"]' : '[data-action="fav-folder-new-ok"]');
+        if (btn) btn.click();
+        return;
+      }
+      if (e.key === 'Escape' && !state.loginModal && !state.notificationOpen && (state.modalConfirm || state.modalText || state.modalFavSid)) {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
       const lm = state.loginModal;
       if (!lm) return;
       if (e.key === 'Enter' && lm.tab === 'sms') {
@@ -10150,6 +11238,17 @@
       }
     } catch (_) {}
 
+    try {
+      if (window.hongguo.follow) {
+        window.hongguo.follow.list().then((res) => applyFollowState(res)).catch(() => {});
+        window.hongguo.follow.onUpdate((res) => applyFollowState(res));
+        window.hongguo.follow.onOpen((payload) => {
+          if (payload && payload.seriesId) navigate('detail', { seriesId: payload.seriesId });
+        });
+        setTimeout(() => { refreshFollowNotices(false); }, 12000);
+        setInterval(() => { refreshFollowNotices(false); }, 3 * 60 * 60 * 1000);
+      }
+    } catch (_) {}
     try {
       const [settings, history, downloads, info, profile, favorites, likes, follows, stats, cloudStatus, updateStatus] = await Promise.all([
         window.hongguo.settings.get(),

@@ -172,6 +172,11 @@
                       <button data-speed="2" type="button">2.0x</button>
                       <button data-speed="3" type="button">3.0x</button>
                     </div>
+                    <div class="speed-skip">
+                      <label class="speed-skip-row"><span>跳过片头</span><input id="player-skip-intro" type="number" min="0" max="180" step="1" inputmode="numeric" aria-label="跳过片头秒数" /><em>秒</em></label>
+                      <label class="speed-skip-row"><span>跳过片尾</span><input id="player-skip-outro" type="number" min="0" max="180" step="1" inputmode="numeric" aria-label="跳过片尾秒数" /><em>秒</em></label>
+                      <div class="speed-skip-hint">0 为不跳过，按本剧记住</div>
+                    </div>
                   </div>
                 </div>
                 <select class="ctrl-select" id="sel-def" title="清晰度">
@@ -189,6 +194,12 @@
                   <span class="ico" id="icon-volume" data-icon="volume"></span>
                 </button>
                 <input class="volume-slider" id="player-volume" type="range" min="0" max="1" step="0.01" value="0.8" />
+                <button class="ctrl-btn" id="btn-mobile" title="手机扫码看 / 遥控" aria-label="手机扫码看或遥控">
+                  <span class="ico" data-icon="smartphone"></span>
+                </button>
+                <button class="ctrl-btn" id="btn-mini" title="置顶小窗" aria-label="置顶小窗">
+                  <span class="ico" data-icon="mini"></span>
+                </button>
                 <button class="ctrl-btn" id="btn-fullscreen" title="全屏">
                   <span class="ico" id="icon-fullscreen" data-icon="fullscreen"></span>
                 </button>
@@ -221,6 +232,14 @@
               <button class="short-act player-play-btn" type="button" data-action="player-playpause" title="暂停/继续">
                 <span class="short-act-ico" data-icon="pause"></span>
                 <span class="short-act-label">暂停</span>
+              </button>
+              <button class="short-act" type="button" data-action="player-mobile" title="手机扫码看 / 遥控">
+                <span class="short-act-ico" data-icon="smartphone"></span>
+                <span class="short-act-label">手机看</span>
+              </button>
+              <button class="short-act" type="button" data-action="player-mini" title="置顶小窗">
+                <span class="short-act-ico" data-icon="mini"></span>
+                <span class="short-act-label">小窗</span>
               </button>
               <button class="short-act" type="button" data-action="player-fullscreen" title="全屏">
                 <span class="short-act-ico" data-icon="fullscreen"></span>
@@ -258,6 +277,7 @@
     <script src="util.js"></script>
     <script src="ui.js"></script>
     <script src="player.js"></script>
+    <script src="qrcode.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

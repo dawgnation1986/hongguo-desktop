@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld('hongguo', {
     remove: (id) => call('downloads:remove', id),
     retry: (id) => call('downloads:retry', id),
     clearCompleted: () => call('downloads:clearCompleted'),
+    openDir: () => call('downloads:openDir'),
     openFolder: (id) => call('downloads:openFolder', id),
     openFile: (id) => call('downloads:openFile', id),
     onUpdate: (cb) => subscribe('downloads:update', cb),
@@ -113,6 +114,32 @@ contextBridge.exposeInMainWorld('hongguo', {
     get: () => call('favorites:get'),
     add: (entry) => call('favorites:add', entry),
     remove: (seriesId) => call('favorites:remove', seriesId),
+    setMeta: (seriesId, patch) => call('favorites:setMeta', { seriesId, ...(patch || {}) }),
+    renameFolder: (from, to) => call('favorites:renameFolder', { from, to }),
+  },
+  data: {
+    exportBackup: () => call('data:exportBackup'),
+    importBackup: (mode) => call('data:importBackup', { mode: mode === 'replace' ? 'replace' : 'merge' }),
+  },
+  storage: {
+    usage: () => call('storage:usage'),
+    clean: (target) => call('storage:clean', String(target || '')),
+  },
+  prefs: {
+    getSeries: (seriesId) => call('prefs:getSeries', seriesId),
+    setSeries: (seriesId, patch) => call('prefs:setSeries', { seriesId, patch: patch || {} }),
+  },
+  media: {
+    setKeys: (on) => call('media:setKeys', !!on),
+    onKey: (cb) => subscribe('media:key', cb),
+  },
+  follow: {
+    list: () => call('follow:list'),
+    check: (options) => call('follow:check', options || {}),
+    markRead: (id) => call('follow:markRead', id),
+    clearRead: () => call('follow:clearRead'),
+    onUpdate: (cb) => subscribe('follow:update', cb),
+    onOpen: (cb) => subscribe('follow:open', cb),
   },
   likes: {
     get: () => call('likes:get'),
@@ -152,6 +179,14 @@ contextBridge.exposeInMainWorld('hongguo', {
     getRecords: () => ipcRenderer.invoke('watch:getRecords'),
     saveRecord: (record) => ipcRenderer.invoke('watch:saveRecord', record || {}),
     removeRecord: (roomId) => ipcRenderer.invoke('watch:removeRecord', roomId),
+    getChat: (roomId) => call('watch:getChat', { room_id: Number(roomId) || 0 }),
+    appendChat: (roomId, messages) => call('watch:appendChat', { room_id: Number(roomId) || 0, messages: messages || [] }),
+  },
+  mobile: {
+    open: () => call('mobile:open'),
+    close: () => call('mobile:close'),
+    pushState: (state) => ipcRenderer.send('mobile:pushState', state || {}),
+    onCommand: (cb) => subscribe('mobile:command', cb),
   },
   update: {
     status: () => call('update:status'),
@@ -176,6 +211,7 @@ contextBridge.exposeInMainWorld('hongguo', {
     maximizeToggle: () => ipcRenderer.send('window:maximizeToggle'),
     close: () => ipcRenderer.send('window:close'),
     isMaximized: () => call('window:isMaximized'),
+    setMini: (on) => call('win:setMini', !!on),
     onMaximizedChange: (cb) => subscribe('window:maximized', cb),
   },
 });

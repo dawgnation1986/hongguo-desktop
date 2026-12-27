@@ -1,21 +1,21 @@
 {
-  "version": "1.12.5",
-  "tag": "v1.12.5",
-  "notes": "更新包从约 212MB 降到约 25MB：新增应用增量包（只含 app.asar），更新时优先下载，校验失败或运行时变动自动回退完整包；多人影院同一集的兼容转码成品跨房间复用，别的房间已传过的分集直接跳过转码上传；下载支持断点续传（分段/直链均续传）并在失败任务上提供「重试」按钮；渲染层抽出 util.js / ui.js 公共模块（app.ts 开始拆分），新增 CSS 体检脚本；官网加固：后台登录 5 次失败锁 15 分钟、仅可信反代才采信转发 IP、设备上报与反馈接口限流、install.php 安装锁与随机初始管理员密码、新增磁盘与 /tmp 巡检脚本。",
-  "published_at": "2026-12-27T06:59:20Z",
+  "version": "1.12.6",
+  "tag": "v1.12.6",
+  "notes": "一次功能更新：追更提醒（片单更新进通知铃铛）；搜索框展示最近搜索与题材快捷入口；本机片单支持分组、备注、筛选与排序；设置里可导出/导入 JSON 数据备份；播放器支持跳过片头片尾、按剧记忆倍速音量、置顶小窗与媒体键；下载中心支持批量下载、限速与存储占用清理；多人影院新增邀请二维码、房主离开自动移交与聊天本地留存；播放页可生成二维码用手机在局域网遥控播放与直接看已下载 MP4。",
+  "published_at": "2026-12-27T07:46:54Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.5-win-x64.zip",
-      "size": 212369171,
-      "sha256": "4115e5395ba5947a132cb6c46f65a8d666a8a01290b76eb267bc513e4e75b3ab",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.5/HongGuoDesktop-1.12.5-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.6-win-x64.zip",
+      "size": 212417661,
+      "sha256": "eddf9baaeda1e01b13a00769b3b1e2c15085c679fed4bdfa37d4a9f504d6b2c5",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.6/HongGuoDesktop-1.12.6-win-x64.zip"
     },
     "win-x64-app": {
-      "name": "HongGuoDesktop-1.12.5-win-x64-app.zip",
-      "size": 24862037,
-      "sha256": "16fd5807d95d90c95c5b618d2581266d28437250e0f7fcf02f7298ddb451b16c",
+      "name": "HongGuoDesktop-1.12.6-win-x64-app.zip",
+      "size": 24908626,
+      "sha256": "a408e5179cf11f32b556c00eecb8eb955345ff3ed8365b05761bf744f904344d",
       "base": "45.8.2",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.5/HongGuoDesktop-1.12.5-win-x64-app.zip"
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.6/HongGuoDesktop-1.12.6-win-x64-app.zip"
     }
   }
 }

@@ -77,7 +77,7 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function fetchRange(urls, range, timeout = 30000) {
+async function fetchRange(urls, range, timeout = 30000, gate = null) {
   const { start, end } = typeof range === 'string' ? parseRange(range) : range;
   let lastErr = null;
   for (const url of urls.filter(Boolean)) {
@@ -100,6 +100,7 @@ async function fetchRange(urls, range, timeout = 30000) {
           // 服务端忽略 Range 时兜底切片
           buf = buf.subarray(start, end + 1);
         }
+        if (typeof gate === 'function') await gate(buf.length);
         return buf;
       } catch (e) {
         lastErr = e;
