@@ -1,6 +1,6 @@
 {
   "name": "hongguo-desktop",
-  "version": "1.12.4",
+  "version": "1.12.5",
   "description": "红果短剧桌面版 - 自绘 UI + 原生数据层 + App 播放 SDK",
   "main": "build/main/main.js",
   "author": "Rain",
@@ -11,6 +11,7 @@
     "start": "npm run build && electron .",
     "start:headless": "npm run build && xvfb-run -a electron . --no-sandbox --disable-gpu",
     "pack:win": "npm run build && electron-builder --win zip --x64",
+    "pack:app": "npm run build && electron-builder --win dir --x64 && node scripts/build-app-pack.mjs",
     "pack:linux": "npm run build && electron-builder --linux dir"
   },
   "devDependencies": {

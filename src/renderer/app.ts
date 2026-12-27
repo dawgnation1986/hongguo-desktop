@@ -8,45 +8,20 @@
 
   const ICON = (name) => (window.ICONS && window.ICONS[name]) || '';
 
-  function esc(v) {
-    return String(v === undefined || v === null ? '' : v)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  function fmtTime(sec) {
-    sec = Math.max(0, Math.floor(Number(sec) || 0));
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
-    const mm = String(m).padStart(2, '0');
-    const ss = String(s).padStart(2, '0');
-    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-  }
-
-  function fmtSize(bytes) {
-    const n = Number(bytes) || 0;
-    if (n > 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
-    if (n > 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
-    if (n > 1024) return (n / 1024).toFixed(0) + ' KB';
-    return n + ' B';
-  }
-
-  function fmtSiteTime(v) {
-    const str = String(v || '').replace('T', ' ').trim();
-    return str ? str.slice(0, 16) : '-';
-  }
-
-  function fmtCount(v) {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return String(v || '');
-    if (n >= 100000000) return (n / 100000000).toFixed(1) + ' 亿';
-    if (n >= 10000) return (n / 10000).toFixed(1) + ' 万';
-    return String(n);
-  }
+  // 纯函数工具已抽到 util.ts（window.HGUtil），这里解构保持调用点不变
+  const {
+    esc,
+    fmtTime,
+    fmtSize,
+    fmtSiteTime,
+    fmtCount,
+    dateKeyLocal,
+    fmtWatchDuration,
+    watchStatsSummary,
+    friendlyPlayError,
+  } = window.HGUtil || {};
+  // 封面/卡片等通用 UI 片段已抽到 ui.ts（window.HGUI）
+  const { imgUrl, coverTag, tagsHTML, seriesCard } = window.HGUI || {};
 
   function resolveTheme(themeOverride) {
     const t = themeOverride || state.themePreview || (state.settings && state.settings.theme) || 'dark';
@@ -72,54 +47,6 @@
     applyTheme();
   }
 
-  function dateKeyLocal(d) {
-    const p = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  }
-
-  function fmtWatchDuration(sec) {
-    const n = Math.max(0, Math.round(Number(sec) || 0));
-    if (n < 60) return `${n} 秒`;
-    const h = Math.floor(n / 3600);
-    const m = Math.floor((n % 3600) / 60);
-    if (h <= 0) return `${m} 分钟`;
-    return `${h} 小时 ${m} 分`;
-  }
-
-  function watchStatsSummary(stats) {
-    const days = (stats && stats.days) || {};
-    const today = new Date();
-    const todayKey = dateKeyLocal(today);
-    const todaySec = Number(days[todayKey]) || 0;
-    let weekSec = 0;
-    let totalSec = Number(stats && stats.total) || 0;
-    if (!totalSec) totalSec = Object.values(days).reduce((a, v) => a + (Number(v) || 0), 0);
-    const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
-      weekSec += Number(days[dateKeyLocal(d)]) || 0;
-    }
-    let streak = 0;
-    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    // 今天没看时，连续天数从昨天开始算（避免刚打开页面显示断签）
-    if (!(Number(days[dateKeyLocal(cursor)]) > 0)) cursor.setDate(cursor.getDate() - 1);
-    while ((Number(days[dateKeyLocal(cursor)]) || 0) > 0 && streak < 400) {
-      streak++;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    const heat = [];
-    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 111);
-    const maxDay = Math.max(1, ...Object.values(days).map((v) => Number(v) || 0));
-    for (let i = 0; i < 112; i++) {
-      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
-      const key = dateKeyLocal(d);
-      const sec = Number(days[key]) || 0;
-      const level = sec <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((sec / maxDay) * 4)));
-      heat.push({ key, sec, level, label: `${key} · ${fmtWatchDuration(sec)}` });
-    }
-    return { todaySec, weekSec, totalSec, streak, heat };
-  }
-
   async function flushWatchStats() {
     if (!state.pendingWatchSec || state.pendingWatchSec < 0.5) return;
     const sec = Math.min(120, state.pendingWatchSec);
@@ -129,16 +56,14 @@
     } catch (_) {}
   }
 
-  function friendlyPlayError(err) {
-    const m = (err && err.message) || String(err || '');
-    if (/上游播放接口连续|已暂停请求|PLAYBACK_CIRCUIT_OPEN/.test(m)) {
-      return '上游本次没有返回片源（空响应），已自动更换线路；请点击“重试”';
-    }
-    if (/protected_playback_unavailable|protected_playback|HTTP 40[13]|401|403/.test(m)) {
-      return '该集暂不可播放（可能需要登录或在官方 App 观看）';
-    }
-    if (/timeout|network|fetch failed|ECONN|ENOTFOUND/i.test(m)) return '网络异常，请稍后重试';
-    return m || '播放失败';
+  // 用 getter 延迟取 state：此时 state 还没完成初始化
+  if (window.HGUI && typeof window.HGUI.init === 'function') {
+    window.HGUI.init({
+      get state() {
+        return state;
+      },
+      icon: ICON,
+    });
   }
 
   const BOARDS = [
@@ -546,57 +471,6 @@
       `更新状态: ${updateLine}`,
       `用户协议: ${ag.version ? `v${ag.version} ${ag.accepted ? '已同意' : '待重新同意'}` : '尚未获取'}`,
     ].join('\n');
-  }
-
-  function imgUrl(url) {
-    if (!url) return '';
-    if (String(url).startsWith('data:')) return url;
-    const port = state.appInfo && state.appInfo.streamPort;
-    if (!port) return url;
-    return `http://127.0.0.1:${port}/img?url=${encodeURIComponent(url)}`;
-  }
-
-  function coverTag(url, cls, seriesId = '') {
-    if (!url) return `<div class="${cls} img-placeholder"></div>`;
-    const fb = seriesId ? ` data-cover-series="${esc(seriesId)}"` : '';
-    return `<img class="${cls}" src="${esc(imgUrl(url))}" alt="" loading="lazy" draggable="false"${fb} />`;
-  }
-
-  function tagsHTML(tags, limit = 4) {
-    return (tags || [])
-      .slice(0, limit)
-      .map((t) => `<span class="chip">${esc(t)}</span>`)
-      .join('');
-  }
-
-  function seriesCard(item, opts = {}) {
-    const tags = (item.tags || []).slice(0, 2).map((t) => esc(t)).join(' · ');
-    const resume = opts.resumeDirect && opts.resume && opts.resume.series_id ? opts.resume : null;
-    const action = opts.resumeDirect ? 'favorite-resume' : 'open-detail';
-    let resumeHTML = '';
-    if (resume) {
-      const epNo = Math.max(1, Math.floor(Number(resume.item_index) || 1));
-      const pos = Math.max(0, Number(resume.progress) || 0);
-      const dur = Math.max(0, Number(resume.duration) || 0);
-      const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
-      resumeHTML = `<div class="card-resume">
-        <div class="card-resume-row"><b>第 ${epNo} 集</b><span>看到 ${fmtTime(pos)}</span></div>
-        ${dur > 0 ? `<div class="card-resume-bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
-      </div>`;
-    }
-    return `<div class="card${resume ? ' resume-card' : ''}" data-action="${action}" data-series-id="${esc(item.series_id)}" title="${esc(resume ? `继续第 ${Math.max(1, Math.floor(Number(resume.item_index) || 1))} 集 ${item.name}` : item.name)}">
-      <div class="card-cover">
-        ${coverTag(item.cover, 'card-img', item.series_id)}
-        <div class="card-shade"></div>
-        <div class="card-play"><span>${ICON('play')}</span></div>
-        ${item.right_text ? `<span class="card-badge">${esc(item.right_text)}</span>` : ''}
-        ${opts.removeFav ? `<button class="fav-remove" data-action="fav-remove" data-series-id="${esc(item.series_id)}" title="移出片单">${ICON('close')}</button>` : ''}
-        ${opts.removeLike ? `<button class="fav-remove" data-action="like-remove" data-series-id="${esc(item.series_id)}" title="取消点赞">${ICON('close')}</button>` : ''}
-        ${resumeHTML}
-      </div>
-      <div class="card-title">${esc(item.name)}</div>
-      <div class="card-sub">${tags || '短剧'}${resume ? ` · ${resume.resume_source === 'account' ? '账号进度' : '本机进度'}` : ''}</div>
-    </div>`;
   }
 
   async function getSeriesData(seriesId, force = false) {
@@ -4538,6 +4412,7 @@
                  <button class="btn small ghost" data-action="dl-open-folder" data-id="${t.id}">${ICON('folder')}<span>打开目录</span></button>`
               : ''
           }
+          ${t.status === 'error' ? `<button class="btn small primary" data-action="dl-retry" data-id="${t.id}">${ICON('refresh')}<span>重试</span></button>` : ''}
           ${
             isActive
               ? `<span class="dl-working"><span class="spinner small"></span>${pct}%</span>`
@@ -9948,6 +9823,14 @@
       } else if (action === 'dl-open-folder') {
         try {
           await window.hongguo.downloads.openFolder(el.dataset.id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      } else if (action === 'dl-retry') {
+        try {
+          state.downloads = await window.hongguo.downloads.retry(el.dataset.id);
+          updateDownloadBadge();
+          renderDownloads();
         } catch (err) {
           showToast(err.message, 'error');
         }

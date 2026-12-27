@@ -1,14 +1,21 @@
 {
-  "version": "1.12.4",
-  "tag": "v1.12.4",
-  "notes": "修复多人影院大跨度切集网页端长时间卡在“正在加载第 N 集”：房主端切集立即抢占转码队列、中止同房间旧分集并每 4 秒补发当前集，服务端 require_h264 快路径直接检查成品，实测第 1 集直接切第 16/30 集网页端可自动恢复播放；多人影院首页、大厅与创建/加入页改为跟随主题预设（暖白精修/内容卡片/暗场）；播放器切集新增上下滑动动画（下一集下滑、上一集上滑，首帧就绪滑入）；播放器顶部返回按钮右侧显示“剧名 + 第几集”，随控制条一起自动隐藏与唤起。",
-  "published_at": "2026-12-26T19:13:00Z",
+  "version": "1.12.5",
+  "tag": "v1.12.5",
+  "notes": "更新包从约 212MB 降到约 25MB：新增应用增量包（只含 app.asar），更新时优先下载，校验失败或运行时变动自动回退完整包；多人影院同一集的兼容转码成品跨房间复用，别的房间已传过的分集直接跳过转码上传；下载支持断点续传（分段/直链均续传）并在失败任务上提供「重试」按钮；渲染层抽出 util.js / ui.js 公共模块（app.ts 开始拆分），新增 CSS 体检脚本；官网加固：后台登录 5 次失败锁 15 分钟、仅可信反代才采信转发 IP、设备上报与反馈接口限流、install.php 安装锁与随机初始管理员密码、新增磁盘与 /tmp 巡检脚本。",
+  "published_at": "2026-12-27T06:59:20Z",
   "assets": {
     "win-x64": {
-      "name": "HongGuoDesktop-1.12.4-win-x64.zip",
-      "size": 212630533,
-      "sha256": "101127cebe46ad05268551ba240ca249eb47fdeaf684bdb1bd092d65888c44fa",
-      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.4/HongGuoDesktop-1.12.4-win-x64.zip"
+      "name": "HongGuoDesktop-1.12.5-win-x64.zip",
+      "size": 212369171,
+      "sha256": "4115e5395ba5947a132cb6c46f65a8d666a8a01290b76eb267bc513e4e75b3ab",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.5/HongGuoDesktop-1.12.5-win-x64.zip"
+    },
+    "win-x64-app": {
+      "name": "HongGuoDesktop-1.12.5-win-x64-app.zip",
+      "size": 24862037,
+      "sha256": "16fd5807d95d90c95c5b618d2581266d28437250e0f7fcf02f7298ddb451b16c",
+      "base": "45.8.2",
+      "url": "https://github.com/dawgnation1986/hongguo-desktop/releases/download/v1.12.5/HongGuoDesktop-1.12.5-win-x64-app.zip"
     }
   }
 }

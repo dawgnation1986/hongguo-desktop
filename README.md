@@ -244,6 +244,15 @@ data/
 
 数据目录优先级：`HONGGUO_DATA_DIR` 环境变量 > 打包后 exe 同级 `data/` > 开发态工程根 `data/`。
 
+## 应用增量包（可选，几 MB 替代 ~200MB 全量更新）
+
+`npm run pack:app` 会先 `electron-builder --win dir` 再运行 `scripts/build-app-pack.mjs`，产出 `dist/HongGuoDesktop-<版本>-win-x64-app.zip`（只含 `resources/app.asar` 与 `resources/update-helper.js`）和 `dist/app-pack-info.json`。
+
+- 把该 zip 连同 `.sha256` 一起传到 GitHub Release，并在 `update.json` 的 `assets` 里加 `"win-x64-app": { "name", "size", "sha256", "base": "<Electron 版本>" }`（脚本会打印可直接粘贴的条目）。
+- 官网通道：后台「客户端版本」表单填写「应用增量包地址 / SHA256 / 大小 / 适配 Electron 版本」后，`api.php?action=update` 会自动带上 `win-x64-app`，`api.php?action=package_latest&variant=app` 下载应用包。
+- 客户端优先下载并校验应用包，只替换变化的文件；`base` 与当前 Electron 版本不一致、应用包下载或校验失败、或没有应用包时，自动回退完整包（不会卡死更新）。
+- Electron 运行时或 `ffmpeg.exe` 有变动的版本不要提供应用包（或清空后台应用包地址）。
+
 ## 开发与构建
 
 环境：Node.js 22+（测试使用 Node 22.24 / npm 10.9.9）。
@@ -325,6 +334,14 @@ vendor/ffmpeg.exe    Windows x64 静态版 ffmpeg（仅打包进 resources/bin�
 - App 书城封面和部分创作者作品封面为 HEIC，本地 `/img` 代理统一转换后返回 JPEG；转换失败时保留原图并依赖前端占位 / 官网详情封面回退
 
 ## 验证情况
+
+### v1.12.5（2026-12-27）
+
+- 应用增量更新包：`scripts/build-app-pack.mjs` 产出约 25MB 的 `HongGuoDesktop-1.12.5-win-x64-app.zip`（只含 `resources/app.asar` 与 `update-helper.js`）；`updater.ts` 优先下载应用包并校验 SHA256，`base` 不匹配 / 下载或校验失败自动回退全量包。单测覆盖解析、选择、失败回退、planDiff 仅替换 `resources/app.asar`。
+- 下载断点续传：DASH 分段与 legacy 直链均保留断点（`data/tmp/dl-<分集>-<清晰度>/`），失败任务持久化并新增「重试」按钮（`downloads:retry`）。单测验证断点续传后产物与原文件逐字节一致。
+- 多人影院兼容片源跨房间复用：服务端 `h264_status` 查询全局成品，房主端命中后跳过转码上传。
+- 渲染层拆分第一步：`util.ts`（`window.HGUtil`）与 `ui.ts`（`window.HGUI`）从 `app.ts` 抽出，`app.ts` 由 10,356 行降到约 10,230 行；新增 `scripts/css-audit.mjs`（基线：12,712 行 / 2,169 规则 / 345 重复选择器 / 29 处 `!important`）。
+- 构建：`npm run build` 通过；Electron 暖白主题实跑无页面报错，首页、下载页、更新状态正常。
 
 ### v1.12.4（2026-12-27）
 

@@ -63,6 +63,7 @@ let state = {
   total: 0,
   speed: 0,
   mirror: '',
+  variant: '',
   channel: 'auto',
   plan: null,
   error: '',
@@ -212,14 +213,18 @@ function decodeReleaseText(text) {
   return s.replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
 }
 
+const APP_ZIP_RE = /^HongGuoDesktop-.+-win-x64-app\.zip$/i;
+
 function normalizeGithubRelease(json) {
   if (!json || !json.tag_name) throw new Error('API 返回不是 Release');
   const version = normalizeVersion(json.tag_name);
   const assets = Array.isArray(json.assets) ? json.assets : [];
+  const appZip = assets.find((a) => APP_ZIP_RE.test(String(a.name || '')));
   const zip = assets.find((a) => /^HongGuoDesktop-.+-win-x64\.zip$/i.test(String(a.name || '')))
-    || assets.find((a) => /\.zip$/i.test(String(a.name || '')));
+    || assets.find((a) => /\.zip$/i.test(String(a.name || '')) && a !== appZip);
   if (!zip) throw new Error('Release 中缺少 zip 资产');
   const shaAsset = assets.find((a) => String(a.name || '') === `${zip.name}.sha256`);
+  const appShaAsset = appZip ? assets.find((a) => String(a.name || '') === `${appZip.name}.sha256`) : null;
   return {
     source: 'github-release',
     version,
@@ -231,8 +236,20 @@ function normalizeGithubRelease(json) {
       size: Number(zip.size) || 0,
       url: zip.browser_download_url || zip.url,
     },
+    appAsset: appZip
+      ? {
+          name: appZip.name,
+          size: Number(appZip.size) || 0,
+          url: appZip.browser_download_url || appZip.url,
+          originUrl: appZip.browser_download_url || appZip.url,
+          sha256: '',
+          base: '',
+        }
+      : null,
     sha256Name: shaAsset ? shaAsset.name : `${zip.name}.sha256`,
     sha256Url: shaAsset ? (shaAsset.browser_download_url || shaAsset.url) : '',
+    appSha256Name: appShaAsset ? appShaAsset.name : (appZip ? `${appZip.name}.sha256` : ''),
+    appSha256Url: appShaAsset ? (appShaAsset.browser_download_url || appShaAsset.url) : '',
     sha256: '',
   };
 }
@@ -241,14 +258,27 @@ function normalizeUpdateJson(json) {
   if (!json || !json.version) throw new Error('update.json 无版本');
   const win = (json.assets && (json.assets['win-x64'] || json.assets.win)) || null;
   if (!win || !win.url) throw new Error('update.json 无 win-x64 资产');
+  const ver = normalizeVersion(json.version);
+  const winApp = (json.assets && json.assets['win-x64-app']) || null;
+  const appAsset = winApp && winApp.url
+    ? {
+        name: winApp.name || `HongGuoDesktop-${ver}-win-x64-app.zip`,
+        size: Number(winApp.size) || 0,
+        url: winApp.url,
+        originUrl: /^https?:\/\//i.test(String(winApp.origin_url || '')) ? String(winApp.origin_url).trim() : '',
+        base: String(winApp.base || '').trim(),
+        sha256: String(winApp.sha256 || '').trim(),
+      }
+    : null;
   return {
     source: json.self_hosted ? 'site-update' : 'update.json',
     selfHosted: !!json.self_hosted,
-    version: normalizeVersion(json.version),
-    tag: json.tag || `v${normalizeVersion(json.version)}`,
+    version: ver,
+    tag: json.tag || `v${ver}`,
     notes: decodeReleaseText(json.notes || ''),
     publishedAt: json.published_at || '',
-    asset: { name: win.name || `HongGuoDesktop-${normalizeVersion(json.version)}-win-x64.zip`, size: Number(win.size) || 0, url: win.url },
+    asset: { name: win.name || `HongGuoDesktop-${ver}-win-x64.zip`, size: Number(win.size) || 0, url: win.url },
+    appAsset,
     githubAssetUrl: /^https?:\/\//i.test(String(json.origin_url || '')) ? String(json.origin_url).trim() : '',
     sha256Name: `${win.name || 'HongGuoDesktop'}.sha256`,
     sha256Url: '',
@@ -292,12 +322,12 @@ async function fetchReleaseInfo(log) {
   }
 }
 
-async function resolveSha256(release, log) {
-  if (release.sha256 && /^[a-f0-9]{64}$/i.test(release.sha256)) return release.sha256.toLowerCase();
+async function resolveAssetSha(asset, sha256Url, log) {
+  if (asset.sha256 && /^[a-f0-9]{64}$/i.test(asset.sha256)) return asset.sha256.toLowerCase();
   const urls = [];
-  for (const m of MIRROR_PREFIXES) urls.push(withPrefix(m.prefix, release.asset.url + '.sha256'));
-  if (release.sha256Url) {
-    for (const m of MIRROR_PREFIXES) urls.push(withPrefix(m.prefix, release.sha256Url));
+  for (const m of MIRROR_PREFIXES) urls.push(withPrefix(m.prefix, asset.url + '.sha256'));
+  if (sha256Url) {
+    for (const m of MIRROR_PREFIXES) urls.push(withPrefix(m.prefix, sha256Url));
   }
   const tasks = urls.map((url) =>
     fetchSmall(url, { timeoutMs: 5000 })
@@ -313,6 +343,19 @@ async function resolveSha256(release, log) {
     log('[update] 获取 SHA256 失败: ' + ((e && e.message) || e));
     throw new Error('无法获取更新包 SHA256 校验值，已停止更新');
   }
+}
+
+async function resolveSha256(release, log) {
+  if (release.appAsset) {
+    try {
+      release.appAsset.sha256 = await resolveAssetSha(release.appAsset, release.appSha256Url || '', log);
+    } catch (e) {
+      log('[update] 应用包 SHA256 不可用，回退完整包: ' + ((e && e.message) || e));
+      release.appAsset = null;
+    }
+  }
+  const full = { name: release.asset.name, size: release.asset.size, url: release.asset.url, sha256: release.sha256 };
+  return resolveAssetSha(full, release.sha256Url || '', log);
 }
 
 /* ---------------- 镜像测速与下载 ---------------- */
@@ -352,16 +395,41 @@ function siteMirror() {
   return { id: 'site', label: '官网更新通道', prefix: '' };
 }
 
-function originUrlOf(release) {
+// 当前应下载的资产：有应用包且底座版本匹配时优先应用包（只含 resources/app.asar 等），否则完整包
+function activeAsset(release) {
+  const app = release && release.appAsset;
+  if (app && app.url && (!app.base || app.base === process.versions.electron)) {
+    return { kind: 'app', name: app.name, size: Number(app.size) || 0, url: app.url, sha256: app.sha256 || '' };
+  }
+  const a = (release && release.asset) || {};
+  return { kind: 'full', name: a.name, size: Number(a.size) || 0, url: a.url, sha256: release ? (release.sha256 || '') : '' };
+}
+
+function sitePackageUrl(kind) {
+  return kind === 'app' ? `${SITE_PACKAGE_URL}&variant=app` : SITE_PACKAGE_URL;
+}
+
+function assetOriginUrl(release, asset) {
+  if (asset && asset.kind === 'app') {
+    const app = (release && release.appAsset) || {};
+    if (/^https?:\/\//i.test(String(app.originUrl || ''))) return String(app.originUrl).trim();
+    if (/^https?:\/\//i.test(String(asset.url || '')) && !String(asset.url).includes('/api.php?action=package_latest')) return String(asset.url).trim();
+    return '';
+  }
   if (release && /^https?:\/\//i.test(String(release.githubAssetUrl || ''))) return String(release.githubAssetUrl).trim();
-  const u = String((release && release.asset && release.asset.url) || '');
+  const u = String((asset && asset.url) || '');
   if (/^https?:\/\//i.test(u) && !u.includes('/api.php?action=package_latest')) return u;
   return '';
 }
 
-async function probeMirrors(release, log) {
-  const origin = originUrlOf(release);
-  const candidates = [{ mirror: siteMirror(), url: SITE_PACKAGE_URL }];
+function originUrlOf(release) {
+  return assetOriginUrl(release, activeAsset(release));
+}
+
+async function probeMirrors(release, log, asset) {
+  const target = asset || activeAsset(release);
+  const origin = assetOriginUrl(release, target);
+  const candidates = [{ mirror: siteMirror(), url: sitePackageUrl(target.kind) }];
   if (origin) {
     for (const m of MIRROR_PREFIXES) candidates.push({ mirror: m, url: withPrefix(m.prefix, origin) });
   }
@@ -381,12 +449,13 @@ async function probeMirrors(release, log) {
   return ok;
 }
 
-function buildManualCandidates(release, channel) {
-  if (channel === 'site') return [{ mirror: siteMirror(), url: SITE_PACKAGE_URL }];
-  const origin = originUrlOf(release);
+function buildManualCandidates(release, channel, asset) {
+  const target = asset || activeAsset(release);
+  if (channel === 'site') return [{ mirror: siteMirror(), url: sitePackageUrl(target.kind) }];
+  const origin = assetOriginUrl(release, target);
   if (!origin) throw new Error('当前版本信息里没有 GitHub 下载地址，无法使用所选线路，请切换为官网更新通道或自动测速');
   const m = MIRROR_PREFIXES.find((x) => x.id === channel);
-  if (!m) return [{ mirror: siteMirror(), url: SITE_PACKAGE_URL }];
+  if (!m) return [{ mirror: siteMirror(), url: sitePackageUrl(target.kind) }];
   return [{ mirror: m, url: withPrefix(m.prefix, origin) }];
 }
 
@@ -592,34 +661,35 @@ async function downloadViaUrl(url, dest, totalHint, log, onProgress) {
   return 'single';
 }
 
-async function downloadAsset(release, sha256, log, onProgress) {
+async function downloadOne(release, asset, sha256, log, onProgress) {
   if (!sha256 || !/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('缺少有效 SHA256，无法校验更新包');
   const updatesDir = tempRootDir();
   rawFs.rmSync(updatesDir, { recursive: true, force: true });
   rawFs.mkdirSync(updatesDir, { recursive: true });
-  const zipPath = path.join(updatesDir, release.asset.name);
+  const zipPath = path.join(updatesDir, asset.name);
   const channel = normalizeChannel(opts.updateChannel);
   const manual = channel !== 'auto';
-  const candidates = manual ? buildManualCandidates(release, channel) : await probeMirrors(release, log);
+  const candidates = manual ? buildManualCandidates(release, channel, asset) : await probeMirrors(release, log, asset);
   let lastErr = null;
   for (const cand of candidates) {
-    const url = cand.url || withPrefix(cand.mirror.prefix, release.asset.url);
+    const url = cand.url || withPrefix(cand.mirror.prefix, asset.url);
     const tmp = zipPath + '.part';
     try {
-      log(`[update] downloading via ${cand.mirror.id} channel=${channel}${manual ? ' (manual)' : ' (auto)'}: ${url}`);
+      log(`[update] downloading ${asset.kind} via ${cand.mirror.id} channel=${channel}${manual ? ' (manual)' : ' (auto)'}: ${url}`);
       setState({
         mirror: cand.mirror.label,
         channel,
+        variant: asset.kind,
         channelLabel: channelLabel(channel),
         speed: 0,
         downloaded: 0,
-        total: release.asset.size || 0,
+        total: asset.size || 0,
         progress: 0,
         error: '',
       });
       cleanupPartFiles(tmp);
-      const mode = await downloadViaUrl(url, tmp, release.asset.size || 0, log, (p) => {
-        const total = p.total || release.asset.size || 0;
+      const mode = await downloadViaUrl(url, tmp, asset.size || 0, log, (p) => {
+        const total = p.total || asset.size || 0;
         setState({
           downloaded: p.received,
           total,
@@ -629,21 +699,21 @@ async function downloadAsset(release, sha256, log, onProgress) {
         if (onProgress) onProgress(getStatus());
       });
       const size = rawFs.statSync(tmp).size;
-      if (release.asset.size && size !== release.asset.size) {
-        throw new Error(`大小不一致（${size}/${release.asset.size}）`);
+      if (asset.size && size !== asset.size) {
+        throw new Error(`大小不一致（${size}/${asset.size}）`);
       }
-      setState({ phase: 'verifying', progress: 99, downloaded: size, total: release.asset.size || size, speed: 0 });
+      setState({ phase: 'verifying', progress: 99, downloaded: size, total: asset.size || size, speed: 0 });
       const got = await sha256File(tmp);
       if (got.toLowerCase() !== sha256.toLowerCase()) throw new Error('SHA256 校验不通过');
       rawFs.rmSync(zipPath, { force: true });
       rawFs.renameSync(tmp, zipPath);
-      log(`[update] download verified via ${cand.mirror.id} (${mode}), ${size} bytes`);
-      return { zipPath, mirror: cand.mirror.label, mode };
+      log(`[update] download verified (${asset.kind}) via ${cand.mirror.id} (${mode}), ${size} bytes`);
+      return { zipPath, mirror: cand.mirror.label, mode, variant: asset.kind, size };
     } catch (e) {
       lastErr = e;
       try { rawFs.rmSync(tmp, { force: true }); } catch (_) {}
       cleanupPartFiles(tmp);
-      log(`[update] download via ${cand.mirror.id} failed: ${(e && e.message) || e}`);
+      log(`[update] download (${asset.kind}) via ${cand.mirror.id} failed: ${(e && e.message) || e}`);
       if (manual) break;
     }
   }
@@ -651,6 +721,24 @@ async function downloadAsset(release, sha256, log, onProgress) {
     throw new Error(`所选线路「${channelLabel(channel)}」下载失败：${(lastErr && lastErr.message) || '未知错误'}。请在设置中切换其他线路后重试`);
   }
   throw new Error('下载更新包失败：' + ((lastErr && lastErr.message) || '所有线路均失败'));
+}
+
+async function downloadAsset(release, sha256, log, onProgress) {
+  const active = activeAsset(release);
+  if (active.kind === 'app') {
+    const appSha = (release.appAsset && release.appAsset.sha256) || active.sha256;
+    if (appSha && /^[a-f0-9]{64}$/i.test(appSha)) {
+      try {
+        return await downloadOne(release, active, appSha, log, onProgress);
+      } catch (e) {
+        log('[update] 应用包下载失败，自动回退完整包: ' + ((e && e.message) || e));
+      }
+    } else {
+      log('[update] 应用包缺少有效 SHA256，改用完整包');
+    }
+  }
+  const full = { kind: 'full', name: release.asset.name, size: Number(release.asset.size) || 0, url: release.asset.url, sha256: release.sha256 };
+  return downloadOne(release, full, sha256, log, onProgress);
 }
 
 /* ---------------- 解压与差异对比 ---------------- */
@@ -725,6 +813,7 @@ function getStatus() {
     total: state.total,
     speed: state.speed,
     mirror: state.mirror,
+    variant: state.variant || '',
     channel,
     channelLabel: channelLabel(channel),
     channels: UPDATE_CHANNELS.map((c) => ({ ...c })),
@@ -785,6 +874,8 @@ async function check({ silent = false, autoDownload = false } = {}) {
     release.sha256 = sha;
     currentRelease = release;
     const newer = compareVersions(release.version, opts.currentVersion) > 0;
+    const act = activeAsset(release);
+    opts.log(`[update] package=${act.kind} size=${act.size || '?'} app=${release.appAsset ? 'yes' : 'no'}`);
     setState({
       checkedAt: Date.now(),
       latestVersion: release.version,
@@ -792,6 +883,7 @@ async function check({ silent = false, autoDownload = false } = {}) {
       publishedAt: release.publishedAt,
       phase: newer ? 'available' : 'latest',
       error: '',
+      variant: act.kind,
     });
     busy = false;
     opts.log(`[update] latest=${release.version}, newer=${newer}`);
@@ -817,13 +909,13 @@ async function download() {
   if (compareVersions(release.version, opts.currentVersion) <= 0) return getStatus();
   if (busy) return getStatus();
   busy = true;
-  setState({ phase: 'downloading', error: '', progress: 0, downloaded: 0, total: release.asset.size || 0, speed: 0 });
+  setState({ phase: 'downloading', error: '', progress: 0, downloaded: 0, total: activeAsset(release).size || 0, speed: 0, variant: activeAsset(release).kind });
   try {
     cleanupTempDir();
     const got = await downloadAsset(release, release.sha256, opts.log, () => {});
     const updatesDir = tempRootDir();
     const stagingDir = path.join(updatesDir, `staging-${release.version}`);
-    setState({ phase: 'extracting', progress: 100, mirror: got.mirror });
+    setState({ phase: 'extracting', progress: 100, mirror: got.mirror, variant: got.variant || 'full' });
     extractZip(got.zipPath, stagingDir);
     // 解压成功后立即删除压缩包，临时目录内不留大文件
     try { rawFs.rmSync(got.zipPath, { force: true }); } catch (_) {}
@@ -939,6 +1031,9 @@ module.exports = {
     normalizeChannel,
     normalizeGithubRelease,
     normalizeUpdateJson,
+    activeAsset,
+    sitePackageUrl,
+    downloadOne,
     probeMirror,
     probeMirrors,
     buildManualCandidates,

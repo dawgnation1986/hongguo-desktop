@@ -113,6 +113,9 @@ function state(payload) {
 function hostAsset(payload) {
   return requestWatch('host_asset', payload || {});
 }
+function h264Status(payload) {
+  return requestWatch('h264_status', payload || {});
+}
 function h264Chunk(payload) {
   return requestWatch('host_h264_chunk', payload || {});
 }
@@ -138,4 +141,4 @@ function records(payload) {
   return requestWatch('records', payload || {});
 }
 
-module.exports = { init, create, info, join, poll, state, hostAsset, h264Chunk, chat, signal, leave, kick, close, refreshInvite, records, getRecords, saveRecord, removeRecord };
+module.exports = { init, create, info, join, poll, state, hostAsset, h264Status, h264Chunk, chat, signal, leave, kick, close, refreshInvite, records, getRecords, saveRecord, removeRecord };

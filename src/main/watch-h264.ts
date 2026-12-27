@@ -155,8 +155,26 @@ async function uploadFile(job, file) {
   }
 }
 
+// 服务端成品按 item_id 全局复用：别的房间/之前的会话已传过同一集时，本房主无需再转码上传
+async function serverHasH264(job) {
+  if (!watchSync || typeof watchSync.h264Status !== 'function') return false;
+  try {
+    const res = await watchSync.h264Status({ room_id: job.roomId, token: job.token, item_id: job.itemId });
+    const inner = res && res.data ? res.data : res;
+    return !!(inner && inner.ready);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function processJob(job) {
   if (!appSdk || !watchSync) throw new Error('视频转码模块未初始化');
+  if (job.aborted) throw new Error('已切换到其他分集');
+  if (await serverHasH264(job)) {
+    if (job.aborted) throw new Error('已切换到其他分集');
+    log('[watch-h264] reuse server copy ' + job.itemId);
+    return { reused: true };
+  }
   if (job.aborted) throw new Error('已切换到其他分集');
   const meta = await appSdk.preparePlayback(job.itemId, '720p', {});
   if (job.aborted) throw new Error('已切换到其他分集');

@@ -70,7 +70,11 @@ class DownloadManager {
     this.store = store;
     this.onUpdate = onUpdate || (() => {});
     this.log = log;
-    this.tasks = store.getDownloads().map((t) => ({ ...t, status: 'done', progress: 100, message: '已完成' }));
+    this.tasks = store.getDownloads().map((t) =>
+      t && (t.status === 'error' || t.error)
+        ? { ...t, status: 'error', message: '下载失败', progress: Number(t.progress) || 0 }
+        : { ...t, status: 'done', progress: 100, message: '已完成' }
+    );
     this.queue = [];
     this.running = false;
   }
@@ -151,6 +155,9 @@ class DownloadManager {
     if (task.status === 'queued') {
       this.queue = this.queue.filter((t) => t.id !== id);
     }
+    try {
+      fs.rmSync(this._dlTmpDir(task), { recursive: true, force: true });
+    } catch (_) {}
     this.tasks = this.tasks.filter((t) => t.id !== id);
     this._persist();
     this._emit();
@@ -184,12 +191,35 @@ class DownloadManager {
     this._emit();
   }
 
+  // 断点续传目录固定按「分集 + 清晰度」命名，重启客户端或重新添加同一集都能接上旧进度
+  _dlTmpDir(task) {
+    const safe = (s) => String(s || '').replace(/[^0-9A-Za-z_-]/g, '_').slice(0, 80);
+    return path.join(this.dataDir, 'tmp', 'dl-' + safe(task.itemId) + '-' + safe(task.definition));
+  }
+
+  retry(id) {
+    const task = this.tasks.find((t) => t.id === id);
+    if (!task) throw new Error('下载任务不存在');
+    if (task.status !== 'error') return this.list();
+    task.status = 'queued';
+    task.progress = 0;
+    task.message = '排队中（等待续传）';
+    task.error = '';
+    task.updatedAt = Date.now();
+    this.queue.push(task);
+    this._emit();
+    this._runNext();
+    return this.list();
+  }
+
   async _runTask(task) {
-    const tmpDir = path.join(this.dataDir, 'tmp', task.id);
+    const tmpDir = this._dlTmpDir(task);
     let vDec = null;
     let aDec = null;
     let vFd = null;
     let aFd = null;
+    let keepTmp = false;
+    let stop = false;
     try {
       this._setTask(task, { status: 'fetching', progress: 2, message: '获取播放地址…' });
 
@@ -269,40 +299,105 @@ class DownloadManager {
       fs.mkdirSync(tmpDir, { recursive: true });
       const vPath = path.join(tmpDir, 'video_clear.mp4');
       const aPath = path.join(tmpDir, 'audio_clear.m4a');
-      vFd = fs.openSync(vPath, 'w');
-      aFd = fs.openSync(aPath, 'w');
-      fs.writeSync(vFd, vInit);
-      fs.writeSync(aFd, aInit);
+      const statePath = path.join(tmpDir, 'dl-state.json');
 
-      let received = 0;
+      // 断点续传：同一集同清晰度才认旧进度；文件尺寸与记录对不上就退回只留文件头
+      let st = null;
+      try {
+        st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      } catch (_) {
+        st = null;
+      }
+      const validSt =
+        st && st.v === 1 && st.itemId === String(task.itemId) && st.definition === task.definition &&
+        st.video && st.audio && st.vInitLen === vInit.length && st.aInitLen === aInit.length &&
+        st.vTotal === segs.video.length && st.aTotal === segs.audio.length;
+      if (!validSt) {
+        try { fs.rmSync(vPath, { force: true }); } catch (_) {}
+        try { fs.rmSync(aPath, { force: true }); } catch (_) {}
+        st = {
+          v: 1,
+          itemId: String(task.itemId),
+          definition: task.definition,
+          vInitLen: vInit.length,
+          aInitLen: aInit.length,
+          vTotal: segs.video.length,
+          aTotal: segs.audio.length,
+          video: { done: 0, bytes: 0 },
+          audio: { done: 0, bytes: 0 },
+        };
+      }
+      const prepTrack = (file, trackName, initBuf, initLen) => {
+        let size = -1;
+        try { size = fs.statSync(file).size; } catch (_) { size = -1; }
+        if (size !== initLen + st[trackName].bytes) {
+          fs.writeFileSync(file, initBuf);
+          st[trackName] = { done: 0, bytes: 0 };
+        }
+        return initLen + st[trackName].bytes;
+      };
+      let vPos = prepTrack(vPath, 'video', vInit, st.vInitLen);
+      let aPos = prepTrack(aPath, 'audio', aInit, st.aInitLen);
+      const writeState = () => {
+        try {
+          const tmp = statePath + '.tmp';
+          fs.writeFileSync(tmp, JSON.stringify(st));
+          fs.renameSync(tmp, statePath);
+        } catch (_) {}
+      };
+      writeState();
+
+      vFd = fs.openSync(vPath, 'r+');
+      aFd = fs.openSync(aPath, 'r+');
+
+      const resumedBytes = st.video.bytes + st.audio.bytes;
+      const resumedCount = st.video.done + st.audio.done;
+      const totalSegs = segs.video.length + segs.audio.length;
+      let received = resumedBytes;
       let lastEmit = 0;
       const bump = (n, force = false) => {
         received += n;
         const now = Date.now();
         if (!force && now - lastEmit < 250) return;
         lastEmit = now;
-        const pct = Math.min(88, Math.round(2 + (86 * received) / totalBytes));
+        const pct = Math.min(88, Math.round(2 + (86 * Math.min(received, totalBytes)) / totalBytes));
         task.progress = pct;
-        task.message = `下载并解密中 ${Math.round((100 * received) / totalBytes)}%`;
+        task.message = `下载并解密中 ${Math.round((100 * Math.min(received, totalBytes)) / totalBytes)}%`;
         task.updatedAt = now;
         this._emit();
       };
 
-      this._setTask(task, { status: 'downloading', progress: 2, message: '开始下载…' });
+      this._setTask(task, {
+        status: 'downloading',
+        progress: resumedCount > 0 ? Math.min(88, Math.round(2 + (86 * resumedBytes) / totalBytes)) : 2,
+        message: resumedCount > 0 ? `继续上次下载（已完成 ${resumedCount}/${totalSegs} 段）` : '开始下载…',
+      });
 
-      const runTrack = async (trackName, list, dec, fd) => {
+      const runTrack = async (trackName, list, dec) => {
         const info = tracks[trackName];
-        for (const seg of list) {
+        const fd = trackName === 'video' ? vFd : aFd;
+        const track = st[trackName];
+        let pos = trackName === 'video' ? vPos : aPos;
+        for (let i = track.done; i < list.length; i++) {
+          if (stop) throw new Error('下载已中断');
+          const seg = list[i];
           const enc = await fetchRange(info.urls, { start: seg.start, end: seg.end });
+          if (stop) throw new Error('下载已中断');
           const clear = await dec.decryptBody(enc, info.isVideo);
-          fs.writeSync(fd, clear);
+          if (stop) throw new Error('下载已中断');
+          fs.writeSync(fd, clear, 0, clear.length, pos);
+          pos += clear.length;
+          track.done = i + 1;
+          track.bytes += enc.length;
+          if (trackName === 'video') vPos = pos; else aPos = pos;
+          writeState();
           bump(enc.length);
         }
       };
 
       await Promise.all([
-        runTrack('video', segs.video, vDec, vFd),
-        runTrack('audio', segs.audio, aDec, aFd),
+        runTrack('video', segs.video, vDec),
+        runTrack('audio', segs.audio, aDec),
       ]);
       bump(0, true);
       try {
@@ -367,13 +462,17 @@ class DownloadManager {
       });
       this._persist();
     } catch (e) {
+      stop = true;
+      keepTmp = true; // 保留断点目录与状态文件，重试时从已完成的分段继续
       this.log('[download] failed: ' + (e && e.stack ? e.stack : e));
       this._setTask(task, {
         status: 'error',
         message: '下载失败',
         error: friendlyError(e),
       });
+      this._persist();
     } finally {
+      stop = true;
       try {
         if (vFd !== null && vFd !== undefined) fs.closeSync(vFd);
       } catch (_) {}
@@ -386,9 +485,11 @@ class DownloadManager {
       try {
         if (aDec) aDec.close();
       } catch (_) {}
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch (_) {}
+      if (!keepTmp) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch (_) {}
+      }
     }
   }
 
@@ -426,23 +527,31 @@ class DownloadManager {
     const outDir = path.join(this.dataDir, 'downloads', sanitizeName(task.seriesName, task.seriesId));
     fs.mkdirSync(outDir, { recursive: true });
     const epStr = String(task.episodeNo).padStart(2, '0');
-    let outPath = path.join(outDir, `${sanitizeName(task.seriesName, task.seriesId)}_第${epStr}集_${task.definition}.mp4`);
-    if (fs.existsSync(outPath)) outPath = outPath.replace(/\.mp4$/i, `_${Date.now() % 100000}.mp4`);
+    const baseOut = path.join(outDir, `${sanitizeName(task.seriesName, task.seriesId)}_第${epStr}集_${task.definition}.mp4`);
     fs.mkdirSync(tmpDir, { recursive: true });
     const partPath = path.join(tmpDir, 'legacy.mp4');
     let fd = null;
+    let ok = false;
     try {
-      this._setTask(task, { status: 'downloading', progress: 2, message: '开始下载…' });
-      const res = await fetch(pi.mainUrl, {
-        headers: { 'User-Agent': UA, Referer: ORIGIN + '/', Origin: ORIGIN },
-        signal: AbortSignal.timeout(600000),
+      let exist = 0;
+      try { exist = fs.statSync(partPath).size; } catch (_) { exist = 0; }
+      const headers = { 'User-Agent': UA, Referer: ORIGIN + '/', Origin: ORIGIN };
+      if (exist > 0) headers.Range = `bytes=${exist}-`;
+      this._setTask(task, {
+        status: 'downloading',
+        progress: exist > 0 ? 3 : 2,
+        message: exist > 0 ? '继续上次下载…' : '开始下载…',
       });
-      if (!res.ok && res.status !== 206) throw new Error('媒体请求 HTTP ' + res.status);
+      const res = await fetch(pi.mainUrl, { headers, signal: AbortSignal.timeout(600000) });
+      const status = res.status;
+      if (!res.ok && status !== 206) throw new Error('媒体请求 HTTP ' + status);
       if (!res.body) throw new Error('下载流为空');
-      const total = Number(res.headers.get('content-length')) || 0;
-      fd = fs.openSync(partPath, 'w');
+      const isPartial = status === 206 && exist > 0;
+      const clen = Number(res.headers.get('content-length')) || 0;
+      let received = isPartial ? exist : 0;
+      const total = isPartial ? exist + clen : clen;
+      fd = fs.openSync(partPath, isPartial ? 'a' : 'w');
       const reader = res.body.getReader();
-      let received = 0;
       let lastEmit = 0;
       while (true) {
         const { done, value } = await reader.read();
@@ -462,7 +571,14 @@ class DownloadManager {
       }
       fs.closeSync(fd);
       fd = null;
+      if (total > 0) {
+        const got = fs.statSync(partPath).size;
+        if (got !== total) throw new Error(`文件不完整（${got}/${total}），已保留进度可重试`);
+      }
+      let outPath = baseOut;
+      if (fs.existsSync(outPath)) outPath = outPath.replace(/\.mp4$/i, `_${Date.now() % 100000}.mp4`);
       fs.renameSync(partPath, outPath);
+      ok = true;
       const stat = fs.statSync(outPath);
       this._setTask(task, {
         status: 'done',
@@ -477,9 +593,9 @@ class DownloadManager {
       try {
         if (fd !== null) fs.closeSync(fd);
       } catch (_) {}
-      try {
-        fs.rmSync(partPath, { force: true });
-      } catch (_) {}
+      if (ok) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+      }
     }
   }
 

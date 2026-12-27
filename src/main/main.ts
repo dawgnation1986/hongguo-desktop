@@ -892,6 +892,7 @@ function registerIpc() {
     return downloads.add({ ...args, playInfo });
   });
   handle('downloads:remove', (id) => downloads.remove(id));
+  handle('downloads:retry', (id) => downloads.retry(id));
   handle('downloads:clearCompleted', () => downloads.clearCompleted());
   handle('downloads:openFolder', (id) => {
     const task = downloads.list().find((t) => t.id === id);
