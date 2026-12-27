@@ -12,10 +12,18 @@ try {
         $in = body_json();
         $username = trim((string)($in['username'] ?? ''));
         $password = (string)($in['password'] ?? '');
+        $rlKey = client_ip() . '|' . strtolower($username);
+        $wait = login_guard('admin_login', $rlKey, 5, 900, 900);
+        if ($wait > 0) fail_json('登录失败次数过多，请 ' . max(1, (int)ceil($wait / 60)) . ' 分钟后再试', 429, ['retry_after' => $wait]);
         $st = $pdo->prepare("SELECT * FROM admins WHERE username=? LIMIT 1");
         $st->execute([$username]);
         $admin = $st->fetch();
-        if (!$admin || !password_verify($password, $admin['password_hash'])) fail_json('账号或密码错误', 401);
+        if (!$admin || !password_verify($password, $admin['password_hash'])) {
+            login_fail('admin_login', $rlKey, 5, 900, 900);
+            usleep(250000);
+            fail_json('账号或密码错误', 401);
+        }
+        login_clear('admin_login', $rlKey);
         admin_bootstrap();
         session_regenerate_id(true);
         $_SESSION['admin_id'] = intval($admin['id']);
@@ -202,12 +210,14 @@ try {
             break;
         }
         case 'releases': {
+            releases_ensure_app_cols($pdo);
             $items = $pdo->query("SELECT * FROM releases ORDER BY id DESC LIMIT 50")->fetchAll();
             ok_json(['items' => $items]);
             break;
         }
         case 'save_release': {
             if ($method !== 'POST') fail_json('POST required', 405);
+            releases_ensure_app_cols($pdo);
             $in = body_json();
             $id = intval($in['id'] ?? 0);
             $version = ltrim(trim((string)($in['version'] ?? '')), 'vV');
@@ -215,14 +225,21 @@ try {
             $url = trim((string)($in['package_url'] ?? ''));
             $sha = strtolower(trim((string)($in['sha256'] ?? '')));
             $size = max(0, intval($in['size_bytes'] ?? 0));
+            $appUrl = trim((string)($in['app_url'] ?? ''));
+            $appSha = strtolower(trim((string)($in['app_sha256'] ?? '')));
+            $appSize = max(0, intval($in['app_size_bytes'] ?? 0));
+            $appBase = trim((string)($in['app_base'] ?? ''));
+            if ($appBase !== '' && !preg_match('/^[0-9A-Za-z._-]{1,40}$/', $appBase)) fail_json('应用包 Electron 版本格式无效');
             $isLatest = !empty($in['is_latest']) ? 1 : 0;
             if ($version === '') fail_json('版本号不能为空');
             if ($url === '') $url = '/api.php?action=package_latest';
             if ($sha !== '' && !preg_match('/^[a-f0-9]{64}$/', $sha)) fail_json('SHA256 必须是 64 位十六进制');
+            if ($appUrl !== '' && $appSha === '') fail_json('填写应用包地址时必须同时填写应用包 SHA256');
+            if ($appSha !== '' && !preg_match('/^[a-f0-9]{64}$/', $appSha)) fail_json('应用包 SHA256 必须是 64 位十六进制');
             if ($id > 0) {
-                $pdo->prepare("UPDATE releases SET version=?,notes=?,package_url=?,sha256=?,size_bytes=?,is_latest=? WHERE id=?")->execute([$version, $notes, $url, $sha, $size, $isLatest, $id]);
+                $pdo->prepare("UPDATE releases SET version=?,notes=?,package_url=?,sha256=?,size_bytes=?,app_url=?,app_sha256=?,app_size_bytes=?,app_base=?,is_latest=? WHERE id=?")->execute([$version, $notes, $url, $sha, $size, $appUrl, $appSha, $appSize, $appBase, $isLatest, $id]);
             } else {
-                $pdo->prepare("INSERT INTO releases (version,notes,package_url,sha256,size_bytes,is_latest,published_at,created_at) VALUES (?,?,?,?,?,?,NOW(),NOW())")->execute([$version, $notes, $url, $sha, $size, $isLatest]);
+                $pdo->prepare("INSERT INTO releases (version,notes,package_url,sha256,size_bytes,app_url,app_sha256,app_size_bytes,app_base,is_latest,published_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,NOW(),NOW())")->execute([$version, $notes, $url, $sha, $size, $appUrl, $appSha, $appSize, $appBase, $isLatest]);
                 $id = intval($pdo->lastInsertId());
             }
             if ($isLatest) $pdo->prepare("UPDATE releases SET is_latest=0 WHERE id<>?")->execute([$id]);

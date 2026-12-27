@@ -4,9 +4,18 @@ require HG_ROOT . '/db.php';
 header('Content-Type: text/plain; charset=utf-8');
 
 $key = $_GET['key'] ?? '';
-if ($key !== cfg('install_key')) {
+if ($key === '' || !hash_equals((string)cfg('install_key'), (string)$key)) {
     http_response_code(403);
     echo "forbidden: install key required\n";
+    exit;
+}
+
+// 安装锁：初始化成功后写 storage/.installed（已被 .gitignore 忽略）；
+// 之后即使 install.php 被误传到线上、key 泄露，也不会再次执行建表/种数据/建管理员。
+$lockFile = HG_ROOT . '/storage/.installed';
+if (is_file($lockFile)) {
+    http_response_code(409);
+    echo "already installed: storage/.installed exists. Remove the lock file manually only if you really need to re-run.\n";
     exit;
 }
 
@@ -105,6 +114,10 @@ $sqls[] = "CREATE TABLE IF NOT EXISTS releases (
   package_url VARCHAR(600) NOT NULL,
   sha256 VARCHAR(80) DEFAULT '',
   size_bytes BIGINT DEFAULT 0,
+  app_url VARCHAR(600) NOT NULL DEFAULT '',
+  app_sha256 VARCHAR(80) NOT NULL DEFAULT '',
+  app_size_bytes BIGINT NOT NULL DEFAULT 0,
+  app_base VARCHAR(40) NOT NULL DEFAULT '',
   is_latest TINYINT(1) NOT NULL DEFAULT 0,
   published_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -118,13 +131,23 @@ $sqls[] = "CREATE TABLE IF NOT EXISTS site_settings (
 
 foreach ($sqls as $sql) $pdo->exec($sql);
 
-// 管理员默认账号
+// 初始管理员账号：不再使用内置固定默认密码；未传 admin_pass 时随机生成并只打印这一次
 $admin = $pdo->query("SELECT id FROM admins LIMIT 1")->fetch();
 if (!$admin) {
-    $initPass = $_GET['admin_pass'] ?? 'HgAdmin@2026';
+    $initPass = trim((string)($_GET['admin_pass'] ?? ''));
+    $generated = false;
+    if ($initPass === '') {
+        $initPass = 'Hg-' . bin2hex(random_bytes(6)) . '!';
+        $generated = true;
+    }
+    if (strlen($initPass) < 8) {
+        http_response_code(400);
+        echo "admin_pass too short (min 8 chars)\n";
+        exit;
+    }
     $st = $pdo->prepare("INSERT INTO admins (username, password_hash) VALUES (?, ?)");
     $st->execute(['admin', password_hash($initPass, PASSWORD_BCRYPT)]);
-    echo "admin created: admin / {$initPass}\n";
+    echo "admin created: admin / {$initPass}" . ($generated ? "  (随机生成，请立即记录并登录后台修改)" : "") . "\n";
 }
 
 // 站点设置
@@ -171,6 +194,12 @@ if (intval($pdo->query("SELECT COUNT(*) FROM dramas")->fetchColumn()) === 0) {
         $st->execute([$r[0], $r[1], $r[2], $r[3], $r[4], $r[5], $desc, $r[6], $r[7], $r[8]]);
     }
     echo "seeded dramas: " . count($seed) . "\n";
+}
+
+if (@file_put_contents($lockFile, date('c') . "\n") === false) {
+    echo "WARN: 无法写入 storage/.installed，请给 storage/ 写权限后手动创建该文件以启用安装锁\n";
+} else {
+    echo "lock written: storage/.installed\n";
 }
 
 echo "INSTALL_OK\n";

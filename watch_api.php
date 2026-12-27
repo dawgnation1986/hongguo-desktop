@@ -1094,6 +1094,23 @@ function watch_handle($action) {
                 }
                 exit;
             }
+            case 'h264_status': {
+                // 成品文件按 item_id 全服共享（watch_h264_paths），房主转码前先问一声，别的房间已传过就直接复用
+                if ($method !== 'POST') fail_json('POST required', 405);
+                [$room, $member] = watch_auth($pdo, $in, false);
+                $itemId = trim((string)($in['item_id'] ?? ''));
+                if (!preg_match('/^\d{1,30}$/', $itemId)) fail_json('分集编号无效');
+                $hp = watch_h264_paths($itemId);
+                $ready = is_file($hp['final']) && filesize($hp['final']) > 20000;
+                $meta = $ready ? watch_h264_meta($itemId) : null;
+                ok_json([
+                    'item_id' => $itemId,
+                    'ready' => $ready,
+                    'shared' => $ready,
+                    'size' => $ready ? filesize($hp['final']) : 0,
+                    'uploaded_at' => $meta && isset($meta['at']) ? intval($meta['at']) : 0,
+                ]);
+            }
             case 'host_h264_chunk': {
                 if ($method !== 'POST') fail_json('POST required', 405);
                 [$room, $member] = watch_auth($pdo, $in, true);

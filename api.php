@@ -34,6 +34,50 @@ function latest_release($pdo) {
     return $rel ?: null;
 }
 
+// 更新包不在本站存储：302 跳转到 GitHub 直连或当前可用的加速节点（测速结果按类型缓存 5 分钟）
+function package_redirect($url, $cacheKey = 'full') {
+    $prefixes = ['https://gh-proxy.org/', 'https://gh-proxy.com/', 'https://ghfast.top/', 'https://ghproxy.net/', 'https://github.moeyy.xyz/', 'https://gh.llkk.cc/', 'https://ghproxy.cfd/', 'https://ghfast.top', ''];
+    $cacheFile = rtrim(sys_get_temp_dir(), '/') . '/hg_pkg_redirect_cache_' . preg_replace('/[^a-z0-9_]/i', '', $cacheKey) . '.json';
+    $chosen = null;
+    $now = time();
+    if (is_file($cacheFile)) {
+        $c = json_decode((string)@file_get_contents($cacheFile), true);
+        if (is_array($c) && isset($c['at'], $c['prefix']) && ($now - intval($c['at']) < 300) && in_array($c['prefix'], $prefixes, true)) $chosen = (string)$c['prefix'];
+    }
+    if ($chosen === null) {
+        $chosen = '';
+        if (function_exists('curl_init')) {
+            foreach ($prefixes as $prefix) {
+                if ($prefix === '') { $chosen = ''; break; }
+                $probe = rtrim($prefix, '/') . '/' . ltrim($url, '/');
+                $ch = curl_init($probe);
+                $got = '';
+                curl_setopt_array($ch, [
+                    CURLOPT_FOLLOWLOCATION => true,
+                    CURLOPT_MAXREDIRS => 3,
+                    CURLOPT_CONNECTTIMEOUT => 3,
+                    CURLOPT_TIMEOUT => 4,
+                    CURLOPT_RANGE => '0-63',
+                    CURLOPT_HTTPHEADER => ['User-Agent: HongGuoDesktop-MirrorProbe/1.0'],
+                    CURLOPT_WRITEFUNCTION => function ($ch, $data) use (&$got) {
+                        $got .= $data;
+                        return strlen($got) >= 64 ? 0 : strlen($data);
+                    },
+                ]);
+                curl_exec($ch);
+                $code = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
+                curl_close($ch);
+                if (($code === 200 || $code === 206) && strlen($got) > 0) { $chosen = $prefix; break; }
+            }
+        }
+        @file_put_contents($cacheFile, json_encode(['at' => $now, 'prefix' => $chosen]));
+    }
+    $target = $chosen !== '' ? rtrim($chosen, '/') . '/' . ltrim($url, '/') : $url;
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Location: ' . $target, true, 302);
+    exit;
+}
+
 try {
     if (strpos($action, 'watch_') === 0) { watch_handle($action); }
     switch ($action) {
@@ -96,6 +140,7 @@ try {
         }
         case 'update': {
             $pdo = db();
+            releases_ensure_app_cols($pdo);
             $rel = latest_release($pdo);
             $originUrl = $rel && $rel['package_url'] ? $rel['package_url'] : '';
             if ($originUrl !== '' && strpos($originUrl, '/') === 0) $originUrl = base_url($originUrl);
@@ -106,6 +151,27 @@ try {
             $sha = $rel ? ($rel['sha256'] ?? '') : '';
             $size = $rel ? intval($rel['size_bytes']) : 0;
             $published = $rel ? ($rel['published_at'] ?? '') : '';
+            $updateAssets = [
+                'win-x64' => [
+                    'name' => $ver ? ('HongGuoDesktop-' . ltrim($ver, 'v') . '-win-x64.zip') : 'HongGuoDesktop-win-x64.zip',
+                    'url' => $packageUrl,
+                    'size' => $size,
+                    'sha256' => $sha,
+                ],
+            ];
+            $appUrl = $rel ? trim((string)($rel['app_url'] ?? '')) : '';
+            $appSha = $rel ? strtolower(trim((string)($rel['app_sha256'] ?? ''))) : '';
+            $appSize = $rel ? intval($rel['app_size_bytes'] ?? 0) : 0;
+            if ($appUrl !== '' && preg_match('/^[a-f0-9]{64}$/', $appSha)) {
+                $updateAssets['win-x64-app'] = [
+                    'name' => $ver ? ('HongGuoDesktop-' . ltrim($ver, 'v') . '-win-x64-app.zip') : 'HongGuoDesktop-win-x64-app.zip',
+                    'url' => base_url('/api.php?action=package_latest&variant=app'),
+                    'origin_url' => preg_match('#^https?://#i', $appUrl) ? $appUrl : '',
+                    'size' => $appSize,
+                    'sha256' => $appSha,
+                    'base' => (string)($rel['app_base'] ?? ''),
+                ];
+            }
             ok_json([
                 'self_hosted' => true,
                 'version' => $ver,
@@ -123,14 +189,7 @@ try {
                     'sha256' => $sha,
                     'size' => $size,
                 ],
-                'assets' => [
-                    'win-x64' => [
-                        'name' => $ver ? ('HongGuoDesktop-' . ltrim($ver, 'v') . '-win-x64.zip') : 'HongGuoDesktop-win-x64.zip',
-                        'url' => $packageUrl,
-                        'size' => $size,
-                        'sha256' => $sha,
-                    ],
-                ],
+                'assets' => $updateAssets,
             ]);
             break;
         }
@@ -150,52 +209,22 @@ try {
         }
         case 'package_latest': {
             $pdo = db();
+            releases_ensure_app_cols($pdo);
             $rel = latest_release($pdo);
-            if (!$rel || !$rel['package_url']) fail_json('服务器尚未配置更新包', 404);
+            if (!$rel) fail_json('服务器尚未配置更新包', 404);
+            $variant = (string)($_GET['variant'] ?? '');
+            if ($variant === 'app') {
+                $appUrl = trim((string)($rel['app_url'] ?? ''));
+                if ($appUrl === '') fail_json('服务器尚未配置应用增量包', 404);
+                $url = strpos($appUrl, '/') === 0 ? base_url($appUrl) : $appUrl;
+                if (strpos($url, base_url('/api.php')) === 0) fail_json('应用包上游地址不能指向本站接口', 500);
+                package_redirect($url, 'app');
+            }
+            if (!$rel['package_url']) fail_json('服务器尚未配置更新包', 404);
             $url = (string)$rel['package_url'];
             if (strpos($url, '/') === 0) $url = base_url($url);
             if (strpos($url, base_url('/api.php')) === 0) fail_json('更新包上游地址不能指向本站接口', 500);
-            // 更新包不保存在本站服务器：302 跳转到 GitHub 直连或可用加速节点，避免占用小容量服务器带宽与磁盘。
-            $prefixes = ['https://gh-proxy.org/', 'https://gh-proxy.com/', 'https://ghfast.top/', 'https://ghproxy.net/', 'https://github.moeyy.xyz/', 'https://gh.llkk.cc/', 'https://ghproxy.cfd/', 'https://ghfast.top', ''];
-            $cacheFile = rtrim(sys_get_temp_dir(), '/') . '/hg_pkg_redirect_cache.json';
-            $chosen = null;
-            $now = time();
-            if (is_file($cacheFile)) {
-                $c = json_decode((string)@file_get_contents($cacheFile), true);
-                if (is_array($c) && isset($c['at'], $c['prefix']) && ($now - intval($c['at']) < 300) && in_array($c['prefix'], $prefixes, true)) $chosen = (string)$c['prefix'];
-            }
-            if ($chosen === null) {
-                $chosen = '';
-                if (function_exists('curl_init')) {
-                    foreach ($prefixes as $prefix) {
-                        if ($prefix === '') { $chosen = ''; break; }
-                        $probe = rtrim($prefix, '/') . '/' . ltrim($url, '/');
-                        $ch = curl_init($probe);
-                        $got = '';
-                        curl_setopt_array($ch, [
-                            CURLOPT_FOLLOWLOCATION => true,
-                            CURLOPT_MAXREDIRS => 3,
-                            CURLOPT_CONNECTTIMEOUT => 3,
-                            CURLOPT_TIMEOUT => 4,
-                            CURLOPT_RANGE => '0-63',
-                            CURLOPT_HTTPHEADER => ['User-Agent: HongGuoDesktop-MirrorProbe/1.0'],
-                            CURLOPT_WRITEFUNCTION => function ($ch, $data) use (&$got) {
-                                $got .= $data;
-                                return strlen($got) >= 64 ? 0 : strlen($data);
-                            },
-                        ]);
-                        curl_exec($ch);
-                        $code = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
-                        curl_close($ch);
-                        if (($code === 200 || $code === 206) && strlen($got) > 0) { $chosen = $prefix; break; }
-                    }
-                }
-                @file_put_contents($cacheFile, json_encode(['at' => $now, 'prefix' => $chosen]));
-            }
-            $target = $chosen !== '' ? rtrim($chosen, '/') . '/' . ltrim($url, '/') : $url;
-            header('Cache-Control: no-store, no-cache, must-revalidate');
-            header('Location: ' . $target, true, 302);
-            exit;
+            package_redirect($url, 'full');
         }
         case 'device': {
             if ($method !== 'POST') fail_json('POST required', 405);
@@ -203,6 +232,11 @@ try {
             $in = body_json();
             $deviceId = trim((string)($in['device_id'] ?? ''));
             if ($deviceId === '' || strlen($deviceId) > 80) fail_json('device_id 无效');
+            // 公开写入接口限流：同一设备 5 秒内最多 2 次，同一 IP 10 分钟最多 120 次
+            $rlDev = rate_limit_take('device_dev', $deviceId, 2, 5, 5);
+            if ($rlDev > 0) fail_json('上报过于频繁，请稍后再试', 429, ['retry_ms' => min($rlDev, 30) * 1000]);
+            $rlIp = rate_limit_take('device_ip', client_ip(), 120, 600, 60);
+            if ($rlIp > 0) fail_json('请求过于频繁，请稍后再试', 429, ['retry_ms' => min($rlIp, 60) * 1000]);
             $meta = is_array($in['meta'] ?? null) ? $in['meta'] : [];
             $runtime = is_array($in['runtime'] ?? null) ? $in['runtime'] : null;
             // use_increment 仅在客户端本次启动后的首次成功注册时置 1，心跳上报为 0，用于统计累计使用次数
@@ -247,6 +281,11 @@ try {
             if ($deviceId === '') fail_json('缺少 device_id');
             if (mb_strlen($content) < 2) fail_json('反馈内容至少 2 个字');
             if (mb_strlen($content) > 3000) fail_json('反馈内容过长（最多 3000 字）');
+            // 公开写入接口限流：同一设备 10 分钟最多 2 条反馈，同一 IP 10 分钟最多 5 条
+            $rlDev = rate_limit_take('fb_dev', $deviceId, 2, 600, 600);
+            if ($rlDev > 0) fail_json('反馈提交过于频繁，请 ' . max(1, (int)ceil($rlDev / 60)) . ' 分钟后再试', 429, ['retry_after' => $rlDev]);
+            $rlIp = rate_limit_take('fb_ip', client_ip(), 5, 600, 600);
+            if ($rlIp > 0) fail_json('反馈提交过于频繁，请稍后再试', 429, ['retry_after' => $rlIp]);
             $type = in_array($in['type'] ?? '', ['bug', 'suggestion', 'other'], true) ? $in['type'] : 'suggestion';
             $title = trim((string)($in['title'] ?? ''));
             if ($title === '') $title = mb_substr($content, 0, 36);
